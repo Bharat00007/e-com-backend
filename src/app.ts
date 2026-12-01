@@ -82,12 +82,18 @@ export function createApp() {
     }
   };
 
-  // Static uploads directory for product images (supports both backend/ and root project cwd)
+  // Static uploads directory for local development only (Vercel filesystem is read-only)
   const uploadsDir = path.resolve(process.cwd(), 'uploads');
-  if (!fs.existsSync(uploadsDir)) {
-    fs.mkdirSync(uploadsDir, { recursive: true });
+  if (!process.env.VERCEL && !fs.existsSync(uploadsDir)) {
+    try {
+      fs.mkdirSync(uploadsDir, { recursive: true });
+    } catch {
+      // Ignore read-only filesystem in serverless environments
+    }
   }
-  app.use('/uploads', express.static(uploadsDir));
+  if (fs.existsSync(uploadsDir)) {
+    app.use('/uploads', express.static(uploadsDir));
+  }
 
   const parentUploads = path.resolve(process.cwd(), '..', 'uploads');
   if (fs.existsSync(parentUploads)) {
