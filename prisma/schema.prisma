@@ -4,8 +4,9 @@ generator client {
 }
 
 datasource db {
-  provider = "postgresql"
-  url      = env("DATABASE_URL")
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
 }
 
 // ==========================================
@@ -41,6 +42,7 @@ enum PetCategory {
 enum ProductStatus {
   DRAFT
   ACTIVE
+  COMING_SOON
   ARCHIVED
 }
 
@@ -269,13 +271,14 @@ model Product {
   subtitle                    String
   description                 String
   categoryId                  String
-  petCategory                 PetCategory   @default(BOTH)
+  petCategory                 PetCategory?
   badge                       String?
   secondaryBadge              String?
   features                    String[]
   attributes                  Json?
   isFeatured                  Boolean       @default(false)
   isBestseller                Boolean       @default(false)
+  isPurchasable               Boolean       @default(true)
   subscriptionEligible        Boolean       @default(true)
   subscriptionDiscountPercent Int           @default(15)
   ratingAverage               Float         @default(0)
@@ -302,6 +305,7 @@ model Product {
 model ProductImage {
   id        String   @id @default(cuid())
   productId String
+  objectKey String?
   url       String
   altText   String?
   sortOrder Int      @default(0)
@@ -311,6 +315,7 @@ model ProductImage {
   product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
 
   @@index([productId])
+  @@index([objectKey])
 }
 
 model ProductVariant {

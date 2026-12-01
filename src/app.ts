@@ -1,3 +1,5 @@
+import path from 'path';
+import fs from 'fs';
 import crypto from 'crypto';
 import express from 'express';
 import cors from 'cors';
@@ -79,6 +81,18 @@ export function createApp() {
       });
     }
   };
+
+  // Static uploads directory for product images (supports both backend/ and root project cwd)
+  const uploadsDir = path.resolve(process.cwd(), 'uploads');
+  if (!fs.existsSync(uploadsDir)) {
+    fs.mkdirSync(uploadsDir, { recursive: true });
+  }
+  app.use('/uploads', express.static(uploadsDir));
+
+  const parentUploads = path.resolve(process.cwd(), '..', 'uploads');
+  if (fs.existsSync(parentUploads)) {
+    app.use('/uploads', express.static(parentUploads));
+  }
 
   app.get('/', healthHandler);
   app.get('/health', healthHandler);

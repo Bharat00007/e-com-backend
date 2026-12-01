@@ -13,6 +13,8 @@ const errors_1 = require("../utils/errors");
 const cartCalculator_1 = require("../services/cartCalculator");
 const shippingProvider_1 = require("../services/shippingProvider");
 const paymentGateway_1 = require("../services/paymentGateway");
+const sessionService_1 = require("../services/sessionService");
+const cookies_1 = require("../utils/cookies");
 const router = (0, express_1.Router)();
 /**
  * @openapi
@@ -43,11 +45,11 @@ router.post('/quote', auth_1.optionalCustomerAuth, async (req, res) => {
         });
     }
     else {
-        const guestToken = req.headers['x-guest-cart-token']?.trim() ||
-            req.cookies?.guestCartToken?.trim();
-        if (guestToken) {
-            cart = await prisma_1.prisma.cart.findUnique({
-                where: { guestToken },
+        const gsid = req.cookies?.[cookies_1.GUEST_SESSION_COOKIE];
+        const guestSession = req.guestSession ?? (gsid ? await (0, sessionService_1.validateGuestSession)(gsid) : null);
+        if (guestSession) {
+            cart = await prisma_1.prisma.cart.findFirst({
+                where: { guestSessionId: guestSession.id, status: 'ACTIVE' },
                 include: {
                     items: {
                         include: {

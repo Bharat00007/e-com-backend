@@ -101,9 +101,12 @@ router.post('/quote', optionalCustomerAuth, async (req: Request, res: Response) 
         const variant = item.variant;
         const product = variant.product;
         const unitPrice = variant.salePrice ?? variant.price;
-        const isOutOfStock = !variant.isAvailable || variant.stockQuantity < item.quantity;
+        const isNotPurchasable = product.status !== 'ACTIVE' || !product.isPurchasable || unitPrice <= 0;
+        const isOutOfStock = isNotPurchasable || !variant.isAvailable || variant.stockQuantity < item.quantity;
 
-        if (isOutOfStock) {
+        if (isNotPurchasable) {
+            validationErrors.push(`${product.name} is Coming Soon and not yet available for purchase.`);
+        } else if (!variant.isAvailable || variant.stockQuantity < item.quantity) {
             validationErrors.push(
                 `${product.shortName} (${variant.packSizeLabel}) has only ${variant.stockQuantity} units available.`
             );
@@ -247,8 +250,18 @@ router.post(
 
         const orderNumber = `SNC-${Math.floor(10000 + Math.random() * 90000)}`;
 
-        // Verify stock availability before atomic batch transaction
+        // Verify purchasability and stock availability before atomic batch transaction
         for (const item of cart.items) {
+            if (item.variant.product.status !== 'ACTIVE' || !item.variant.product.isPurchasable) {
+                throw new BadRequestError(
+                    `${item.variant.product.name} is Coming Soon and cannot be purchased yet.`
+                );
+            }
+            if ((item.variant.salePrice ?? item.variant.price) <= 0) {
+                throw new BadRequestError(
+                    `${item.variant.product.name} does not have an active selling price.`
+                );
+            }
             if (!item.variant.isAvailable || item.variant.stockQuantity < item.quantity) {
                 throw new BadRequestError(
                     `Insufficient stock for ${item.variant.product.shortName} (${item.variant.packSizeLabel}). Available: ${item.variant.stockQuantity}`

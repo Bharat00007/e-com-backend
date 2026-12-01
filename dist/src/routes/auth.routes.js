@@ -14,6 +14,7 @@ const schemas_1 = require("../validators/schemas");
 const errors_1 = require("../utils/errors");
 const jwt_1 = require("../utils/jwt");
 const cookies_1 = require("../utils/cookies");
+const sessionService_1 = require("../services/sessionService");
 const otp_1 = require("../utils/otp");
 const emailService_1 = require("../services/emailService");
 const OTP_EXPIRY_MS = 5 * 60 * 1000;
@@ -36,98 +37,113 @@ const router = (0, express_1.Router)();
 router.get('/email-configuration-status', (_req, res) => {
     res.json({ success: true, data: (0, emailService_1.getEmailConfigurationStatus)() });
 });
-router.get('/session', async (req, res) => {
-    const cookieToken = req.cookies?.accessToken;
-    const authHeader = req.headers.authorization;
-    const token = cookieToken ?? (authHeader?.startsWith('Bearer ') ? authHeader.slice(7) : undefined);
-    if (!token) {
-        res.json({ success: true, data: { authenticated: false, customer: null } });
-        return;
-    }
-    try {
-        const payload = (0, jwt_1.verifyAccessToken)(token);
-        if (payload.type !== 'customer') {
-            res.json({ success: true, data: { authenticated: false, customer: null } });
+router.get('/csrf', async (req, res) => {
+    const sidCookie = req.cookies?.[cookies_1.CUSTOMER_SESSION_COOKIE];
+    if (sidCookie) {
+        const validated = await (0, sessionService_1.validateCustomerSession)(sidCookie);
+        if (validated) {
+            const csrfToken = (0, sessionService_1.computeSessionCsrfToken)(validated.session.id, validated.session.csrfSecret);
+            res.setHeader('x-csrf-token', csrfToken);
+            res.json({ success: true, data: { csrfToken } });
             return;
         }
-        const customer = await prisma_1.prisma.customer.findUnique({
-            where: { id: payload.sub },
-            select: {
-                id: true,
-                fullName: true,
-                email: true,
-                phone: true,
-                emailVerified: true,
-                marketingConsent: true,
-                status: true,
-            },
-        });
-        if (!customer || customer.status !== 'ACTIVE') {
-            res.json({ success: true, data: { authenticated: false, customer: null } });
+    }
+    const gsidCookie = req.cookies?.[cookies_1.GUEST_SESSION_COOKIE];
+    if (gsidCookie) {
+        const guestSession = await (0, sessionService_1.validateGuestSession)(gsidCookie);
+        if (guestSession) {
+            const csrfToken = (0, sessionService_1.computeSessionCsrfToken)(guestSession.id, guestSession.csrfSecret);
+            res.setHeader('x-csrf-token', csrfToken);
+            res.json({ success: true, data: { csrfToken } });
             return;
         }
-        const { status: _status, ...safeCustomer } = customer;
-        res.json({ success: true, data: { authenticated: true, customer: safeCustomer } });
     }
-    catch {
-        res.json({ success: true, data: { authenticated: false, customer: null } });
-    }
+    const csrfToken = (0, sessionService_1.issuePreAuthCsrfCookie)(req, res);
+    res.json({ success: true, data: { csrfToken } });
 });
-async function mergeGuestCart(req, customerId) {
-    const guestToken = req.headers['x-guest-cart-token'] ||
-        req.cookies?.guestCartToken;
-    if (!guestToken)
-        return;
-    const guestCart = await prisma_1.prisma.cart.findUnique({
-        where: { guestToken },
-        include: { items: { include: { variant: true } } },
-    });
-    if (!guestCart)
-        return;
-    if (guestCart.items.length === 0) {
-        await prisma_1.prisma.cart.delete({ where: { id: guestCart.id } });
-        return;
-    }
-    let customerCart = await prisma_1.prisma.cart.findUnique({
-        where: { customerId },
-        include: { items: true },
-    });
-    if (!customerCart) {
-        customerCart = await prisma_1.prisma.cart.create({
-            data: { customerId },
-            include: { items: true },
-        });
-    }
-    const existingMap = new Map(customerCart.items.map((ci) => [`${ci.variantId}:${ci.isSubscription}`, ci]));
-    const txOps = [
-        ...guestCart.items.map((item) => {
-            const existing = existingMap.get(`${item.variantId}:${item.isSubscription}`);
-            const maxStock = item.variant?.stockQuantity ?? 20;
-            if (existing) {
-                const combinedQty = Math.min(existing.quantity + item.quantity, maxStock);
-                return prisma_1.prisma.cartItem.update({
-                    where: { id: existing.id },
-                    data: { quantity: combinedQty },
-                });
-            }
-            const cappedQty = Math.min(item.quantity, maxStock);
-            return prisma_1.prisma.cartItem.create({
+router.get('/session', async (req, res) => {
+    // 1. Validate server-managed PostgreSQL CustomerSession (`sid` HttpOnly cookie)
+    const sidCookie = req.cookies?.[cookies_1.CUSTOMER_SESSION_COOKIE];
+    if (sidCookie) {
+        const validated = await (0, sessionService_1.validateCustomerSession)(sidCookie);
+        if (validated) {
+            const csrfToken = (0, sessionService_1.computeSessionCsrfToken)(validated.session.id, validated.session.csrfSecret);
+            res.setHeader('x-csrf-token', csrfToken);
+            const { status: _status, ...safeCustomer } = validated.customer;
+            res.json({
+                success: true,
                 data: {
-                    cartId: customerCart.id,
-                    variantId: item.variantId,
-                    quantity: cappedQty,
-                    isSubscription: item.isSubscription,
-                    frequencyWeeks: item.frequencyWeeks,
+                    authenticated: true,
+                    customer: safeCustomer,
+                    csrfToken,
                 },
             });
-        }),
-        prisma_1.prisma.cart.delete({ where: { id: guestCart.id } }),
-    ];
-    await prisma_1.prisma.$transaction(txOps);
-}
-function setAuthCookies(res, accessToken, refreshToken) {
-    res.cookie('accessToken', accessToken, (0, cookies_1.buildCookieOptions)(15 * 60 * 1000));
-    res.cookie('refreshToken', refreshToken, (0, cookies_1.buildCookieOptions)(7 * 24 * 60 * 60 * 1000));
+            return;
+        }
+        // Clear invalid/revoked/expired session cookie
+        (0, cookies_1.clearLegacyAndSessionCookies)(res, req);
+    }
+    else {
+        // Check explicit Bearer token ONLY when no `sid` cookie is present
+        const authHeader = req.headers.authorization;
+        const bearerToken = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : undefined;
+        if (bearerToken) {
+            try {
+                const payload = (0, jwt_1.verifyAccessToken)(bearerToken);
+                if (payload.type === 'customer') {
+                    const customer = await prisma_1.prisma.customer.findUnique({
+                        where: { id: payload.sub },
+                        select: {
+                            id: true,
+                            fullName: true,
+                            email: true,
+                            phone: true,
+                            emailVerified: true,
+                            marketingConsent: true,
+                            status: true,
+                        },
+                    });
+                    if (customer && customer.status === 'ACTIVE') {
+                        const { status: _status, ...safeCustomer } = customer;
+                        res.json({ success: true, data: { authenticated: true, customer: safeCustomer } });
+                        return;
+                    }
+                }
+            }
+            catch {
+                // Invalid bearer token falls through to isolated guest session
+            }
+        }
+    }
+    // 2. Ensure unauthenticated browser visitors receive/reuse an isolated PostgreSQL GuestSession
+    const existingGsid = req.cookies?.[cookies_1.GUEST_SESSION_COOKIE];
+    let guestSession = existingGsid ? await (0, sessionService_1.validateGuestSession)(existingGsid) : null;
+    let csrfToken;
+    if (guestSession) {
+        csrfToken = (0, sessionService_1.computeSessionCsrfToken)(guestSession.id, guestSession.csrfSecret);
+        res.setHeader('x-csrf-token', csrfToken);
+    }
+    else {
+        if (existingGsid) {
+            (0, cookies_1.clearGuestSessionCookies)(res, req);
+        }
+        const created = await (0, sessionService_1.createGuestSession)(req, res);
+        guestSession = created.session;
+        csrfToken = created.csrfToken;
+    }
+    res.json({
+        success: true,
+        data: {
+            authenticated: false,
+            customer: null,
+            hasGuestSession: true,
+            csrfToken,
+        },
+    });
+});
+function setAdminAuthCookies(req, res, accessToken, refreshToken) {
+    res.cookie('accessToken', accessToken, (0, cookies_1.buildCookieOptions)(15 * 60 * 1000, req));
+    res.cookie('refreshToken', refreshToken, (0, cookies_1.buildCookieOptions)(7 * 24 * 60 * 60 * 1000, req));
 }
 /**
  * @openapi
@@ -389,25 +405,19 @@ router.post('/verify-otp', rateLimit_1.otpVerifyLimiter, (0, validate_1.validate
             },
         });
     }, { timeout: 15000, maxWait: 10000 });
-    const payload = { sub: customer.id, type: 'customer' };
-    const accessToken = (0, jwt_1.signAccessToken)(payload);
-    const refreshToken = (0, jwt_1.signRefreshToken)(payload);
-    await prisma_1.prisma.refreshToken.create({
-        data: {
-            tokenHash: (0, jwt_1.hashToken)(refreshToken),
-            customerId: customer.id,
-            expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
-        },
-    });
-    await mergeGuestCart(req, customer.id);
-    setAuthCookies(res, accessToken, refreshToken);
-    res.setHeader('x-auth-token', accessToken);
+    const gsidCookie = req.cookies?.[cookies_1.GUEST_SESSION_COOKIE];
+    const guestSession = gsidCookie ? await (0, sessionService_1.validateGuestSession)(gsidCookie) : null;
+    const priorSid = req.cookies?.[cookies_1.CUSTOMER_SESSION_COOKIE];
+    (0, cookies_1.clearLegacyJwtCookies)(res, req);
+    const { csrfToken } = await (0, sessionService_1.rotateCustomerSession)(req, res, customer.id, priorSid, true);
+    const mergeResult = await (0, sessionService_1.mergeGuestSessionCartAtomically)(guestSession?.id, customer.id);
+    (0, sessionService_1.clearMergedGuestCookie)(res, req);
     res.status(201).json({
         success: true,
         data: {
-            token: accessToken,
-            accessToken,
             customer,
+            cartMerged: mergeResult.mergedCount > 0,
+            csrfToken,
         },
     });
 });
@@ -533,7 +543,7 @@ router.post('/resend-otp', rateLimit_1.otpResendLimiter, (0, validate_1.validate
     });
 });
 router.post('/login', rateLimit_1.authLimiter, (0, validate_1.validate)(schemas_1.loginSchema), async (req, res) => {
-    const { email: rawEmail, identifier: rawIdentifier, password } = req.body;
+    const { email: rawEmail, identifier: rawIdentifier, password, rememberMe } = req.body;
     const trimmed = (rawEmail ?? rawIdentifier ?? '').trim();
     const normalizedPhone = !trimmed.includes('@') ? (0, schemas_1.normalizeIndianMobile)(trimmed) : null;
     const normalizedEmail = trimmed.includes('@') ? trimmed.toLowerCase() : null;
@@ -565,24 +575,19 @@ router.post('/login', rateLimit_1.authLimiter, (0, validate_1.validate)(schemas_
     if (customer.status !== 'ACTIVE') {
         throw new errors_1.UnauthorizedError('Account is suspended or inactive');
     }
-    const payload = { sub: customer.id, type: 'customer' };
-    const accessToken = (0, jwt_1.signAccessToken)(payload);
-    const refreshToken = (0, jwt_1.signRefreshToken)(payload);
-    await prisma_1.prisma.refreshToken.create({
-        data: {
-            tokenHash: (0, jwt_1.hashToken)(refreshToken),
-            customerId: customer.id,
-            expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
-        },
-    });
-    await mergeGuestCart(req, customer.id);
-    setAuthCookies(res, accessToken, refreshToken);
-    res.setHeader('x-auth-token', accessToken);
+    // 1. Validate any active pre-login guest session before rotating customer session
+    const gsidCookie = req.cookies?.[cookies_1.GUEST_SESSION_COOKIE];
+    const guestSession = gsidCookie ? await (0, sessionService_1.validateGuestSession)(gsidCookie) : null;
+    // 2. Rotate CustomerSession in PostgreSQL to prevent session fixation & clear legacy JWT cookies
+    const priorSid = req.cookies?.[cookies_1.CUSTOMER_SESSION_COOKIE];
+    (0, cookies_1.clearLegacyJwtCookies)(res, req);
+    const { csrfToken } = await (0, sessionService_1.rotateCustomerSession)(req, res, customer.id, priorSid, rememberMe ?? true);
+    // 3. Merge ONLY this guest session's cart atomically and consume the guest session
+    const mergeResult = await (0, sessionService_1.mergeGuestSessionCartAtomically)(guestSession?.id, customer.id);
+    (0, sessionService_1.clearMergedGuestCookie)(res, req);
     res.json({
         success: true,
         data: {
-            token: accessToken,
-            accessToken,
             customer: {
                 id: customer.id,
                 fullName: customer.fullName,
@@ -591,6 +596,8 @@ router.post('/login', rateLimit_1.authLimiter, (0, validate_1.validate)(schemas_
                 emailVerified: customer.emailVerified,
                 marketingConsent: customer.marketingConsent,
             },
+            cartMerged: mergeResult.mergedCount > 0,
+            csrfToken,
         },
     });
 });
@@ -614,7 +621,7 @@ router.post('/admin/login', rateLimit_1.authLimiter, (0, validate_1.validate)(sc
             expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
         },
     });
-    setAuthCookies(res, accessToken, refreshToken);
+    setAdminAuthCookies(req, res, accessToken, refreshToken);
     res.json({
         success: true,
         data: {
@@ -624,9 +631,26 @@ router.post('/admin/login', rateLimit_1.authLimiter, (0, validate_1.validate)(sc
     });
 });
 router.post('/refresh', async (req, res) => {
+    const sidCookie = req.cookies?.[cookies_1.CUSTOMER_SESSION_COOKIE];
+    if (sidCookie) {
+        const validated = await (0, sessionService_1.validateCustomerSession)(sidCookie);
+        if (!validated) {
+            (0, cookies_1.clearLegacyAndSessionCookies)(res, req);
+            throw new errors_1.UnauthorizedError('Session expired or revoked');
+        }
+        const { csrfToken } = await (0, sessionService_1.rotateCustomerSession)(req, res, validated.customer.id, sidCookie, true);
+        res.json({
+            success: true,
+            data: {
+                refreshed: true,
+                csrfToken,
+            },
+        });
+        return;
+    }
     const token = req.cookies?.refreshToken;
     if (!token)
-        throw new errors_1.UnauthorizedError('Refresh token missing');
+        throw new errors_1.UnauthorizedError('Refresh token or active session missing');
     const payload = (0, jwt_1.verifyRefreshToken)(token);
     const stored = await prisma_1.prisma.refreshToken.findUnique({
         where: { tokenHash: (0, jwt_1.hashToken)(token) },
@@ -639,27 +663,29 @@ router.post('/refresh', async (req, res) => {
         type: payload.type,
         role: payload.role,
     });
-    res.cookie('accessToken', accessToken, (0, cookies_1.buildCookieOptions)(15 * 60 * 1000));
-    res.setHeader('x-auth-token', accessToken);
+    res.cookie('accessToken', accessToken, (0, cookies_1.buildCookieOptions)(15 * 60 * 1000, req));
     res.json({
         success: true,
         data: {
-            token: accessToken,
-            accessToken,
+            refreshed: true,
         },
     });
 });
 router.post('/logout', async (req, res) => {
-    const token = req.cookies?.refreshToken;
-    if (token) {
-        await prisma_1.prisma.refreshToken.updateMany({
-            where: { tokenHash: (0, jwt_1.hashToken)(token) },
+    const sidCookie = req.cookies?.[cookies_1.CUSTOMER_SESSION_COOKIE];
+    await (0, sessionService_1.revokeCustomerSession)(sidCookie);
+    const refreshToken = req.cookies?.refreshToken;
+    if (refreshToken) {
+        await prisma_1.prisma.refreshToken
+            .updateMany({
+            where: { tokenHash: (0, jwt_1.hashToken)(refreshToken) },
             data: { revokedAt: new Date() },
-        });
+        })
+            .catch(() => undefined);
     }
-    const clearOpts = (0, cookies_1.buildCookieOptions)();
-    res.clearCookie('accessToken', clearOpts);
-    res.clearCookie('refreshToken', clearOpts);
+    (0, cookies_1.clearLegacyAndSessionCookies)(res, req);
+    (0, cookies_1.clearGuestSessionCookies)(res, req);
+    res.clearCookie(cookies_1.CSRF_NONCE_COOKIE, (0, cookies_1.buildCookieOptions)(undefined, req));
     res.json({ success: true, message: 'Logged out successfully' });
 });
 router.post('/verify-email', async (req, res) => {

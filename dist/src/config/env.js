@@ -20,6 +20,7 @@ const envSchema = zod_1.z.object({
     JWT_REFRESH_EXPIRES_IN: zod_1.z.string().default('7d'),
     COOKIE_DOMAIN: zod_1.z.string().optional(),
     COOKIE_SAME_SITE: zod_1.z.enum(['lax', 'strict', 'none']).optional(),
+    CSRF_SECRET: zod_1.z.string().min(16).default('dev_csrf_secret_change_in_production_32ch'),
     SEED_DEMO_CUSTOMER: zod_1.z.enum(['true', 'false']).default('false'),
     RAZORPAY_KEY_ID: zod_1.z.string().default(''),
     RAZORPAY_KEY_SECRET: zod_1.z.string().default(''),

@@ -19,6 +19,7 @@ describe('Wishlist and Order Tracking Comprehensive Test Suite', () => {
   let sampleProductId: string;
   let sampleVariantId: string;
   let createdOrderId: string;
+  let trackingNo: string;
 
   beforeAll(async () => {
     // 1. Create Customer A
@@ -331,7 +332,7 @@ describe('Wishlist and Order Tracking Comprehensive Test Suite', () => {
       .send({ status: 'PACKED', note: 'Securely packaged in heavy duty box' });
 
     // 2. Advance to SHIPPED with Delhivery tracking number
-    const trackingNo = 'DEL9988776655';
+    trackingNo = `DEL${Date.now()}`;
     const res = await request(app)
       .patch(`/api/v1/admin/orders/${createdOrderId}/status`)
       .set('Authorization', `Bearer ${adminToken}`)
@@ -357,8 +358,8 @@ describe('Wishlist and Order Tracking Comprehensive Test Suite', () => {
     expect(res.status).toBe(200);
     const data = res.body.data;
     expect(data.currentStatus).toBe('SHIPPED');
-    expect(data.shipment.trackingNumber).toBe('DEL9988776655');
-    expect(data.shipment.carrierTrackingUrl).toContain('https://www.delhivery.com/track/package/DEL9988776655');
+    expect(data.shipment.trackingNumber).toBe(trackingNo);
+    expect(data.shipment.carrierTrackingUrl).toContain(`https://www.delhivery.com/track/package/${trackingNo}`);
 
     // Steps: PENDING, CONFIRMED, PACKED should be completed
     expect(data.steps[0].isCompleted).toBe(true);

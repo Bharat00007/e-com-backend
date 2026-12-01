@@ -165,9 +165,18 @@ router.post('/items', validate(cartAddSchema), async (req: Request, res: Respons
   }
 
   const { variantId, quantity, isSubscription, frequencyWeeks } = req.body;
-  const variant = await prisma.productVariant.findUnique({ where: { id: variantId } });
-  if (!variant || !variant.isAvailable) {
+  const variant = await prisma.productVariant.findUnique({
+    where: { id: variantId },
+    include: { product: { select: { id: true, status: true, isPurchasable: true, name: true } } },
+  });
+  if (!variant) {
     throw new NotFoundError('Product variant not available');
+  }
+  if (variant.product.status !== 'ACTIVE' || !variant.product.isPurchasable) {
+    throw new BadRequestError(`${variant.product.name} is Coming Soon and is not yet available for purchase`);
+  }
+  if (!variant.isAvailable || variant.price <= 0) {
+    throw new BadRequestError('Product variant is not available for purchase');
   }
   if (variant.stockQuantity < quantity) {
     throw new BadRequestError(`Only ${variant.stockQuantity} units available in stock`);

@@ -4,6 +4,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 };
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.createApp = createApp;
+const crypto_1 = __importDefault(require("crypto"));
 const express_1 = __importDefault(require("express"));
 const cors_1 = __importDefault(require("cors"));
 const helmet_1 = __importDefault(require("helmet"));
@@ -14,31 +15,41 @@ const env_1 = require("./config/env");
 const swagger_1 = require("./config/swagger");
 const rateLimit_1 = require("./middleware/rateLimit");
 const errorHandler_1 = require("./middleware/errorHandler");
+const csrf_1 = require("./middleware/csrf");
+const origins_1 = require("./utils/origins");
 const routes_1 = __importDefault(require("./routes"));
 function createApp() {
     const app = (0, express_1.default)();
-    const allowedOrigins = env_1.env.FRONTEND_URL.split(',')
-        .map((o) => o.trim())
-        .filter(Boolean);
     app.set('trust proxy', 1);
     app.use((0, helmet_1.default)());
     app.use((0, cors_1.default)({
         origin: (origin, callback) => {
-            if (!origin ||
-                allowedOrigins.includes('*') ||
-                allowedOrigins.includes(origin) ||
-                origin.endsWith('.vercel.app')) {
+            if ((0, origins_1.isOriginAllowed)(origin)) {
                 callback(null, true);
                 return;
             }
-            callback(new Error('Origin not allowed by CORS'));
+            callback(null, false);
         },
         credentials: true,
-        exposedHeaders: ['x-auth-token', 'x-guest-cart-token'],
+        exposedHeaders: ['x-csrf-token', 'x-request-id'],
     }));
     app.use((0, cookie_parser_1.default)());
     app.use(express_1.default.json({ limit: '1mb' }));
     app.use(express_1.default.urlencoded({ extended: true, limit: '1mb' }));
+    // Safe diagnostic request logging & correlation ID (no tokens, cookies, passwords, or OTPs logged)
+    app.use((req, res, next) => {
+        const reqId = req.headers['x-request-id']?.slice(0, 64) || crypto_1.default.randomUUID();
+        req.requestId = reqId;
+        res.setHeader('x-request-id', reqId);
+        const start = Date.now();
+        res.on('finish', () => {
+            if (env_1.env.NODE_ENV !== 'test') {
+                const duration = Date.now() - start;
+                console.log(`[API] ${req.method} ${req.originalUrl.split('?')[0]} ${res.statusCode} ${duration}ms reqId=${reqId}`);
+            }
+        });
+        next();
+    });
     app.use('/api', rateLimit_1.generalApiLimiter);
     const healthHandler = async (_req, res) => {
         try {
@@ -71,7 +82,7 @@ function createApp() {
     app.get('/api/health', healthHandler);
     app.get('/api/v1/health', healthHandler);
     app.use('/api/docs', swagger_ui_express_1.default.serve, swagger_ui_express_1.default.setup(swagger_1.swaggerSpec));
-    app.use('/api/v1', routes_1.default);
+    app.use('/api/v1', csrf_1.csrfProtection, routes_1.default);
     app.use(errorHandler_1.errorHandler);
     return app;
 }

@@ -162,32 +162,103 @@ export const subscriptionCreateSchema = z.object({
 
 export const adminProductSchema = z.object({
   body: z.object({
-    slug: z.string().trim().min(2),
-    name: z.string().trim().min(2),
-    shortName: z.string().trim().min(2),
-    kicker: z.string().trim().min(2),
-    subtitle: z.string().trim().min(2),
-    description: z.string().trim().min(10),
-    categoryId: z.string().min(1),
+    name: z
+      .string({ required_error: 'Product name is required' })
+      .trim()
+      .min(2, 'Product name must contain at least 2 characters')
+      .max(160, 'Product name cannot exceed 160 characters'),
+    slug: z
+      .string()
+      .trim()
+      .min(2, 'URL slug must contain at least 2 characters')
+      .max(160)
+      .optional()
+      .or(z.literal('').transform(() => undefined)),
+    shortName: z
+      .string()
+      .trim()
+      .max(100)
+      .optional()
+      .or(z.literal('').transform(() => undefined)),
+    kicker: z
+      .string()
+      .trim()
+      .max(100)
+      .optional()
+      .default('Natural Pet Care')
+      .or(z.literal('').transform(() => 'Natural Pet Care')),
+    subtitle: z
+      .string()
+      .trim()
+      .max(200)
+      .optional()
+      .default('')
+      .or(z.literal('').transform(() => ''))
+      .or(z.null().transform(() => '')),
+    description: z
+      .string({ required_error: 'Description is required' })
+      .trim()
+      .min(10, 'Description must contain at least 10 characters')
+      .max(5000, 'Description cannot exceed 5000 characters'),
+    categoryId: z.string({ required_error: 'Category is required' }).min(1, 'Please select a valid category'),
     petCategory: z.enum(['CATS', 'DOGS', 'BOTH']).default('BOTH'),
-    badge: z.string().optional(),
-    secondaryBadge: z.string().optional(),
-    features: z.array(z.string()).default([]),
+    badge: z
+      .string()
+      .trim()
+      .max(40)
+      .nullable()
+      .optional()
+      .transform((val) => (val && val.trim().length > 0 ? val.trim() : null)),
+    secondaryBadge: z
+      .string()
+      .trim()
+      .max(40)
+      .nullable()
+      .optional()
+      .transform((val) => (val && val.trim().length > 0 ? val.trim() : null)),
+    features: z
+      .array(z.string().trim())
+      .default([])
+      .or(
+        z.string().transform((val) =>
+          val
+            .split('\n')
+            .map((s) => s.trim())
+            .filter(Boolean)
+        )
+      ),
     isFeatured: z.boolean().default(false),
     isBestseller: z.boolean().default(false),
+    status: z.enum(['DRAFT', 'ACTIVE', 'ARCHIVED']).optional().default('ACTIVE'),
     variants: z
       .array(
         z.object({
-          sku: z.string().min(2),
-          packSizeLabel: z.string().min(1),
-          weightGrams: z.number().int().positive().optional(),
-          price: z.number().int().positive(),
+          id: z.string().optional(),
+          sku: z
+            .string()
+            .trim()
+            .min(2, 'SKU must contain at least 2 characters')
+            .optional()
+            .or(z.literal('').transform(() => undefined)),
+          packSizeLabel: z
+            .string({ required_error: 'Pack size label is required' })
+            .trim()
+            .min(1, 'Pack size label is required'),
+          weightGrams: z.number().int().positive().nullable().optional(),
+          price: z
+            .number({ required_error: 'Price is required' })
+            .int('Price must be an integer in whole rupees')
+            .positive('Price must be greater than zero'),
           salePrice: z.number().int().positive().nullable().optional(),
-          stockQuantity: z.number().int().min(0).default(0),
+          stockQuantity: z
+            .number()
+            .int('Stock quantity must be an integer')
+            .min(0, 'Stock quantity cannot be negative')
+            .default(0),
           isDefault: z.boolean().default(false),
         })
       )
-      .min(1),
+      .min(1, 'At least one product variant is required'),
   }),
 });
 
@@ -213,17 +284,47 @@ export const customerProfileUpdateSchema = z.object({
 export const adminProductUpdateSchema = z.object({
   body: z
     .object({
-      name: z.string().trim().min(2).max(160).optional(),
-      shortName: z.string().trim().min(2).max(100).optional(),
-      kicker: z.string().trim().min(2).max(100).optional(),
-      subtitle: z.string().trim().min(2).max(200).optional(),
-      description: z.string().trim().min(10).max(2000).optional(),
-      badge: z.string().trim().max(40).nullable().optional(),
-      secondaryBadge: z.string().trim().max(40).nullable().optional(),
+      slug: z.string().trim().min(2, 'URL slug must contain at least 2 characters').max(160).optional(),
+      name: z.string().trim().min(2, 'Product name must contain at least 2 characters').max(160).optional(),
+      shortName: z.string().trim().max(100).optional().or(z.literal('').transform(() => undefined)),
+      kicker: z.string().trim().max(100).optional().or(z.literal('').transform(() => 'Natural Pet Care')),
+      subtitle: z.string().trim().max(200).optional().or(z.literal('').transform(() => '')).or(z.null().transform(() => '')),
+      description: z.string().trim().min(10, 'Description must contain at least 10 characters').max(5000).optional(),
+      categoryId: z.string().min(1, 'Please select a valid category').optional(),
+      petCategory: z.enum(['CATS', 'DOGS', 'BOTH']).optional(),
+      badge: z
+        .string()
+        .trim()
+        .max(40)
+        .nullable()
+        .optional()
+        .transform((val) => (val && val.trim().length > 0 ? val.trim() : null)),
+      secondaryBadge: z
+        .string()
+        .trim()
+        .max(40)
+        .nullable()
+        .optional()
+        .transform((val) => (val && val.trim().length > 0 ? val.trim() : null)),
       features: z.array(z.string().trim()).optional(),
       isFeatured: z.boolean().optional(),
       isBestseller: z.boolean().optional(),
       status: z.enum(['DRAFT', 'ACTIVE', 'ARCHIVED']).optional(),
+      variants: z
+        .array(
+          z.object({
+            id: z.string().optional(),
+            sku: z.string().trim().min(2, 'SKU must contain at least 2 characters').optional().or(z.literal('').transform(() => undefined)),
+            packSizeLabel: z.string().trim().min(1, 'Pack size label is required'),
+            weightGrams: z.number().int().positive().nullable().optional(),
+            price: z.number().int().positive('Price must be greater than zero'),
+            salePrice: z.number().int().positive().nullable().optional(),
+            stockQuantity: z.number().int().min(0, 'Stock quantity cannot be negative').default(0),
+            isAvailable: z.boolean().optional(),
+            isDefault: z.boolean().default(false),
+          })
+        )
+        .optional(),
     })
     .strict(),
 });
@@ -301,6 +402,46 @@ export const adminCouponSchema = z.object({
       maxDiscountCap: z.number().int().positive().optional(),
       usageLimit: z.number().int().positive().optional(),
       isActive: z.boolean().default(true),
+    })
+    .strict(),
+});
+
+export const adminInventoryAdjustmentSchema = z.object({
+  body: z
+    .object({
+      variantId: z.string().min(1, 'Variant ID is required'),
+      adjustmentType: z.enum(['SET', 'INCREMENT', 'DECREMENT']),
+      quantity: z.number().int().min(0, 'Quantity cannot be negative'),
+      reason: z.enum(['RESTOCK', 'DAMAGE', 'RETURN', 'COUNT_CORRECTION', 'ORDER_FULFILLMENT', 'OTHER']),
+      reference: z.string().trim().max(100).optional(),
+      note: z.string().trim().max(500).optional(),
+    })
+    .strict(),
+});
+
+export const adminCategoryUpdateSchema = z.object({
+  body: z
+    .object({
+      name: z.string().trim().min(2).max(80).optional(),
+      slug: z.string().trim().min(2).max(80).optional(),
+      description: z.string().trim().max(300).nullable().optional(),
+      imageUrl: z.string().trim().url().nullable().optional(),
+      sortOrder: z.number().int().min(0).optional(),
+      isActive: z.boolean().optional(),
+    })
+    .strict(),
+});
+
+export const adminCouponUpdateSchema = z.object({
+  body: z
+    .object({
+      description: z.string().trim().max(200).nullable().optional(),
+      discountType: z.enum(['PERCENTAGE', 'FIXED']).optional(),
+      discountValue: z.number().int().positive().max(10000).optional(),
+      minOrderValue: z.number().int().min(0).optional(),
+      maxDiscountCap: z.number().int().positive().nullable().optional(),
+      usageLimit: z.number().int().positive().nullable().optional(),
+      isActive: z.boolean().optional(),
     })
     .strict(),
 });

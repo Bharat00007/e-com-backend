@@ -46,6 +46,21 @@ export async function csrfProtection(
     return;
   }
 
+  // Session rotation endpoint issues fresh CSRF tokens after origin verification
+  if (req.path === '/auth/refresh' || req.originalUrl.endsWith('/auth/refresh')) {
+    next();
+    return;
+  }
+
+  // Admin routes authenticated via explicit Bearer tokens do not rely on ambient customer cookies
+  const authHeader = req.headers.authorization;
+  const isBearerAuth = Boolean(authHeader && authHeader.startsWith('Bearer '));
+  const isAdminRoute = req.path.startsWith('/admin') || req.originalUrl.includes('/admin') || req.originalUrl.includes('/auth/admin');
+  if (isBearerAuth && isAdminRoute) {
+    next();
+    return;
+  }
+
   // 1. Validate Origin / Referer against exact allowed origins
   const originHeader = req.headers.origin;
   const refererOrigin = extractRefererOrigin(req.headers.referer);

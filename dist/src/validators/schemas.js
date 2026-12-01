@@ -1,6 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.adminCouponSchema = exports.adminReviewModerateSchema = exports.adminOrderStatusSchema = exports.adminCategorySchema = exports.adminVariantStockSchema = exports.adminProductUpdateSchema = exports.customerProfileUpdateSchema = exports.adminProductSchema = exports.subscriptionCreateSchema = exports.reviewCreateSchema = exports.verifyPaymentSchema = exports.checkoutCreateOrderSchema = exports.cartUpdateSchema = exports.cartAddSchema = exports.addressSchema = exports.loginSchema = exports.resendOtpSchema = exports.verifyOtpSchema = exports.registerSchema = void 0;
+exports.adminCouponUpdateSchema = exports.adminCategoryUpdateSchema = exports.adminInventoryAdjustmentSchema = exports.adminCouponSchema = exports.adminReviewModerateSchema = exports.adminOrderStatusSchema = exports.adminCategorySchema = exports.adminVariantStockSchema = exports.adminProductUpdateSchema = exports.customerProfileUpdateSchema = exports.adminProductSchema = exports.subscriptionCreateSchema = exports.reviewCreateSchema = exports.verifyPaymentSchema = exports.checkoutCreateOrderSchema = exports.cartUpdateSchema = exports.cartAddSchema = exports.addressSchema = exports.loginSchema = exports.resendOtpSchema = exports.verifyOtpSchema = exports.registerSchema = void 0;
 exports.normalizeIndianMobile = normalizeIndianMobile;
 exports.isValidEmail = isValidEmail;
 const zod_1 = require("zod");
@@ -64,6 +64,7 @@ exports.loginSchema = zod_1.z.object({
         identifier: zod_1.z.string().trim().min(3, 'Email address is required').optional(),
         email: zod_1.z.string().trim().toLowerCase().email('Please enter a valid email address').optional(),
         password: zod_1.z.string().min(1, 'Password is required'),
+        rememberMe: zod_1.z.boolean().optional(),
     })
         .strict()
         .superRefine((data, ctx) => {
@@ -164,6 +165,7 @@ exports.adminProductSchema = zod_1.z.object({
         features: zod_1.z.array(zod_1.z.string()).default([]),
         isFeatured: zod_1.z.boolean().default(false),
         isBestseller: zod_1.z.boolean().default(false),
+        status: zod_1.z.enum(['DRAFT', 'ACTIVE', 'ARCHIVED']).optional().default('ACTIVE'),
         variants: zod_1.z
             .array(zod_1.z.object({
             sku: zod_1.z.string().min(2),
@@ -198,17 +200,33 @@ exports.customerProfileUpdateSchema = zod_1.z.object({
 exports.adminProductUpdateSchema = zod_1.z.object({
     body: zod_1.z
         .object({
+        slug: zod_1.z.string().trim().min(2).optional(),
         name: zod_1.z.string().trim().min(2).max(160).optional(),
         shortName: zod_1.z.string().trim().min(2).max(100).optional(),
         kicker: zod_1.z.string().trim().min(2).max(100).optional(),
         subtitle: zod_1.z.string().trim().min(2).max(200).optional(),
         description: zod_1.z.string().trim().min(10).max(2000).optional(),
+        categoryId: zod_1.z.string().min(1).optional(),
+        petCategory: zod_1.z.enum(['CATS', 'DOGS', 'BOTH']).optional(),
         badge: zod_1.z.string().trim().max(40).nullable().optional(),
         secondaryBadge: zod_1.z.string().trim().max(40).nullable().optional(),
         features: zod_1.z.array(zod_1.z.string().trim()).optional(),
         isFeatured: zod_1.z.boolean().optional(),
         isBestseller: zod_1.z.boolean().optional(),
         status: zod_1.z.enum(['DRAFT', 'ACTIVE', 'ARCHIVED']).optional(),
+        variants: zod_1.z
+            .array(zod_1.z.object({
+            id: zod_1.z.string().optional(),
+            sku: zod_1.z.string().min(2),
+            packSizeLabel: zod_1.z.string().min(1),
+            weightGrams: zod_1.z.number().int().positive().nullable().optional(),
+            price: zod_1.z.number().int().positive(),
+            salePrice: zod_1.z.number().int().positive().nullable().optional(),
+            stockQuantity: zod_1.z.number().int().min(0).default(0),
+            isAvailable: zod_1.z.boolean().optional(),
+            isDefault: zod_1.z.boolean().default(false),
+        }))
+            .optional(),
     })
         .strict(),
 });
@@ -281,6 +299,43 @@ exports.adminCouponSchema = zod_1.z.object({
         maxDiscountCap: zod_1.z.number().int().positive().optional(),
         usageLimit: zod_1.z.number().int().positive().optional(),
         isActive: zod_1.z.boolean().default(true),
+    })
+        .strict(),
+});
+exports.adminInventoryAdjustmentSchema = zod_1.z.object({
+    body: zod_1.z
+        .object({
+        variantId: zod_1.z.string().min(1, 'Variant ID is required'),
+        adjustmentType: zod_1.z.enum(['SET', 'INCREMENT', 'DECREMENT']),
+        quantity: zod_1.z.number().int().min(0, 'Quantity cannot be negative'),
+        reason: zod_1.z.enum(['RESTOCK', 'DAMAGE', 'RETURN', 'COUNT_CORRECTION', 'ORDER_FULFILLMENT', 'OTHER']),
+        reference: zod_1.z.string().trim().max(100).optional(),
+        note: zod_1.z.string().trim().max(500).optional(),
+    })
+        .strict(),
+});
+exports.adminCategoryUpdateSchema = zod_1.z.object({
+    body: zod_1.z
+        .object({
+        name: zod_1.z.string().trim().min(2).max(80).optional(),
+        slug: zod_1.z.string().trim().min(2).max(80).optional(),
+        description: zod_1.z.string().trim().max(300).nullable().optional(),
+        imageUrl: zod_1.z.string().trim().url().nullable().optional(),
+        sortOrder: zod_1.z.number().int().min(0).optional(),
+        isActive: zod_1.z.boolean().optional(),
+    })
+        .strict(),
+});
+exports.adminCouponUpdateSchema = zod_1.z.object({
+    body: zod_1.z
+        .object({
+        description: zod_1.z.string().trim().max(200).nullable().optional(),
+        discountType: zod_1.z.enum(['PERCENTAGE', 'FIXED']).optional(),
+        discountValue: zod_1.z.number().int().positive().max(10000).optional(),
+        minOrderValue: zod_1.z.number().int().min(0).optional(),
+        maxDiscountCap: zod_1.z.number().int().positive().nullable().optional(),
+        usageLimit: zod_1.z.number().int().positive().nullable().optional(),
+        isActive: zod_1.z.boolean().optional(),
     })
         .strict(),
 });

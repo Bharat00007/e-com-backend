@@ -813,6 +813,7 @@ router.post('/admin/login', authLimiter, validate(loginSchema), async (req: Requ
         success: true,
         data: {
             token: accessToken,
+            refreshToken,
             admin: { id: admin.id, fullName: admin.fullName, email: admin.email, role: admin.role },
         },
     });
@@ -843,10 +844,19 @@ router.post('/refresh', async (req: Request, res: Response) => {
         return;
     }
 
-    const token = req.cookies?.refreshToken as string | undefined;
+    const bodyRefreshToken = (req.body as { refreshToken?: string })?.refreshToken;
+    const headerRefreshToken = req.headers['x-refresh-token'] as string | undefined;
+    const token = (req.cookies?.refreshToken as string | undefined) || bodyRefreshToken || headerRefreshToken;
+
     if (!token) throw new UnauthorizedError('Refresh token or active session missing');
 
-    const payload = verifyRefreshToken(token);
+    let payload;
+    try {
+        payload = verifyRefreshToken(token);
+    } catch {
+        throw new UnauthorizedError('Refresh token expired or invalid');
+    }
+
     const stored = await prisma.refreshToken.findUnique({
         where: { tokenHash: hashToken(token) },
     });
@@ -855,6 +865,28 @@ router.post('/refresh', async (req: Request, res: Response) => {
         throw new UnauthorizedError('Refresh token expired or revoked');
     }
 
+    // Securely rotate refresh token
+    const newRefreshToken = signRefreshToken({
+        sub: payload.sub,
+        type: payload.type,
+        role: payload.role,
+    });
+
+    await prisma.$transaction([
+        prisma.refreshToken.update({
+            where: { id: stored.id },
+            data: { revokedAt: new Date() },
+        }),
+        prisma.refreshToken.create({
+            data: {
+                tokenHash: hashToken(newRefreshToken),
+                adminId: stored.adminId,
+                customerId: stored.customerId,
+                expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+            },
+        }),
+    ]);
+
     const accessToken = signAccessToken({
         sub: payload.sub,
         type: payload.type,
@@ -862,11 +894,14 @@ router.post('/refresh', async (req: Request, res: Response) => {
     });
 
     res.cookie('accessToken', accessToken, buildCookieOptions(15 * 60 * 1000, req));
+    res.cookie('refreshToken', newRefreshToken, buildCookieOptions(7 * 24 * 60 * 60 * 1000, req));
 
     res.json({
         success: true,
         data: {
             refreshed: true,
+            token: accessToken,
+            refreshToken: newRefreshToken,
         },
     });
 });

@@ -7,73 +7,136 @@ exports.requireAdminRole = requireAdminRole;
 const errors_1 = require("../utils/errors");
 const jwt_1 = require("../utils/jwt");
 const prisma_1 = require("../config/prisma");
-function extractTokens(req) {
-    const tokens = [];
+const sessionService_1 = require("../services/sessionService");
+const cookies_1 = require("../utils/cookies");
+function extractBearerToken(req) {
     const authHeader = req.headers.authorization;
     if (authHeader?.startsWith('Bearer ')) {
         const headerToken = authHeader.slice(7).trim();
         if (headerToken)
-            tokens.push(headerToken);
+            return headerToken;
     }
-    const cookieToken = req.cookies?.accessToken;
-    if (cookieToken && !tokens.includes(cookieToken)) {
-        tokens.push(cookieToken);
-    }
-    return tokens;
+    return undefined;
 }
 async function requireCustomerAuth(req, _res, next) {
-    const tokens = extractTokens(req);
-    if (tokens.length === 0)
-        throw new errors_1.UnauthorizedError('Customer authentication required');
-    let customer = null;
-    for (const token of tokens) {
+    // Fast path if session was already validated by earlier middleware (e.g. CSRF)
+    if (req.customer) {
+        next();
+        return;
+    }
+    // 1. Primary path: PostgreSQL-backed opaque server session via HttpOnly `sid` cookie
+    const sidCookie = req.cookies?.[cookies_1.CUSTOMER_SESSION_COOKIE];
+    if (sidCookie) {
+        const validated = await (0, sessionService_1.validateCustomerSession)(sidCookie);
+        if (!validated) {
+            throw new errors_1.UnauthorizedError('Session expired or revoked. Please sign in again.');
+        }
+        req.customer = {
+            id: validated.customer.id,
+            email: validated.customer.email,
+            fullName: validated.customer.fullName,
+            status: validated.customer.status,
+        };
+        req.customerSession = {
+            id: validated.session.id,
+            csrfSecret: validated.session.csrfSecret,
+        };
+        next();
+        return;
+    }
+    // 2. Fallback: Explicit Bearer token (for automated API tests / programmatic Swagger clients)
+    const bearerToken = extractBearerToken(req);
+    if (bearerToken) {
         try {
-            const payload = (0, jwt_1.verifyAccessToken)(token);
+            const payload = (0, jwt_1.verifyAccessToken)(bearerToken);
             if (payload.type === 'customer') {
                 const found = await prisma_1.prisma.customer.findUnique({
                     where: { id: payload.sub },
                     select: { id: true, email: true, fullName: true, status: true },
                 });
                 if (found && found.status === 'ACTIVE') {
-                    customer = found;
-                    break;
+                    req.customer = found;
+                    next();
+                    return;
                 }
             }
         }
         catch {
-            // Continue to next candidate token
+            // Invalid bearer token
         }
     }
-    if (!customer) {
-        throw new errors_1.UnauthorizedError('Customer authentication required or token invalid');
-    }
-    req.customer = customer;
-    next();
+    throw new errors_1.UnauthorizedError('Customer authentication required');
 }
 async function optionalCustomerAuth(req, _res, next) {
-    const tokens = extractTokens(req);
-    for (const token of tokens) {
-        try {
-            const payload = (0, jwt_1.verifyAccessToken)(token);
-            if (payload.type === 'customer') {
-                const customer = await prisma_1.prisma.customer.findUnique({
-                    where: { id: payload.sub },
-                    select: { id: true, email: true, fullName: true, status: true },
-                });
-                if (customer && customer.status === 'ACTIVE') {
-                    req.customer = customer;
-                    break;
+    // Fast path if session/guest was already validated by earlier middleware (e.g. CSRF)
+    if (req.customer || req.guestSession) {
+        next();
+        return;
+    }
+    // 1. Check PostgreSQL CustomerSession (`sid` cookie)
+    const sidCookie = req.cookies?.[cookies_1.CUSTOMER_SESSION_COOKIE];
+    if (sidCookie) {
+        const validated = await (0, sessionService_1.validateCustomerSession)(sidCookie);
+        if (validated) {
+            req.customer = {
+                id: validated.customer.id,
+                email: validated.customer.email,
+                fullName: validated.customer.fullName,
+                status: validated.customer.status,
+            };
+            req.customerSession = {
+                id: validated.session.id,
+                csrfSecret: validated.session.csrfSecret,
+            };
+            next();
+            return;
+        }
+    }
+    else {
+        // Only consider Bearer token when no customer session cookie is present
+        const bearerToken = extractBearerToken(req);
+        if (bearerToken) {
+            try {
+                const payload = (0, jwt_1.verifyAccessToken)(bearerToken);
+                if (payload.type === 'customer') {
+                    const found = await prisma_1.prisma.customer.findUnique({
+                        where: { id: payload.sub },
+                        select: { id: true, email: true, fullName: true, status: true },
+                    });
+                    if (found && found.status === 'ACTIVE') {
+                        req.customer = found;
+                        next();
+                        return;
+                    }
                 }
             }
+            catch {
+                // Continue as guest
+            }
         }
-        catch {
-            // Ignore invalid optional token and continue
+    }
+    // 2. If not authenticated customer, inspect isolated GuestSession (`gsid` cookie)
+    const gsidCookie = req.cookies?.[cookies_1.GUEST_SESSION_COOKIE];
+    if (gsidCookie) {
+        const guestSession = await (0, sessionService_1.validateGuestSession)(gsidCookie);
+        if (guestSession) {
+            req.guestSession = {
+                id: guestSession.id,
+                csrfSecret: guestSession.csrfSecret,
+            };
         }
     }
     next();
 }
 async function requireAdminAuth(req, _res, next) {
-    const tokens = extractTokens(req);
+    const tokens = [];
+    const bearer = extractBearerToken(req);
+    if (bearer)
+        tokens.push(bearer);
+    const cookieToken = req.cookies?.accessToken;
+    if (cookieToken && !tokens.includes(cookieToken)) {
+        tokens.push(cookieToken);
+    }
     if (tokens.length === 0)
         throw new errors_1.UnauthorizedError('Admin authentication required');
     let admin = null;
