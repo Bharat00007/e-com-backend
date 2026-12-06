@@ -626,6 +626,7 @@ router.post('/admin/login', rateLimit_1.authLimiter, (0, validate_1.validate)(sc
         success: true,
         data: {
             token: accessToken,
+            refreshToken,
             admin: { id: admin.id, fullName: admin.fullName, email: admin.email, role: admin.role },
         },
     });
@@ -648,26 +649,57 @@ router.post('/refresh', async (req, res) => {
         });
         return;
     }
-    const token = req.cookies?.refreshToken;
+    const bodyRefreshToken = req.body?.refreshToken;
+    const headerRefreshToken = req.headers['x-refresh-token'];
+    const token = req.cookies?.refreshToken || bodyRefreshToken || headerRefreshToken;
     if (!token)
         throw new errors_1.UnauthorizedError('Refresh token or active session missing');
-    const payload = (0, jwt_1.verifyRefreshToken)(token);
+    let payload;
+    try {
+        payload = (0, jwt_1.verifyRefreshToken)(token);
+    }
+    catch {
+        throw new errors_1.UnauthorizedError('Refresh token expired or invalid');
+    }
     const stored = await prisma_1.prisma.refreshToken.findUnique({
         where: { tokenHash: (0, jwt_1.hashToken)(token) },
     });
     if (!stored || stored.revokedAt || stored.expiresAt < new Date()) {
         throw new errors_1.UnauthorizedError('Refresh token expired or revoked');
     }
+    // Securely rotate refresh token
+    const newRefreshToken = (0, jwt_1.signRefreshToken)({
+        sub: payload.sub,
+        type: payload.type,
+        role: payload.role,
+    });
+    await prisma_1.prisma.$transaction([
+        prisma_1.prisma.refreshToken.update({
+            where: { id: stored.id },
+            data: { revokedAt: new Date() },
+        }),
+        prisma_1.prisma.refreshToken.create({
+            data: {
+                tokenHash: (0, jwt_1.hashToken)(newRefreshToken),
+                adminId: stored.adminId,
+                customerId: stored.customerId,
+                expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+            },
+        }),
+    ]);
     const accessToken = (0, jwt_1.signAccessToken)({
         sub: payload.sub,
         type: payload.type,
         role: payload.role,
     });
     res.cookie('accessToken', accessToken, (0, cookies_1.buildCookieOptions)(15 * 60 * 1000, req));
+    res.cookie('refreshToken', newRefreshToken, (0, cookies_1.buildCookieOptions)(7 * 24 * 60 * 60 * 1000, req));
     res.json({
         success: true,
         data: {
             refreshed: true,
+            token: accessToken,
+            refreshToken: newRefreshToken,
         },
     });
 });

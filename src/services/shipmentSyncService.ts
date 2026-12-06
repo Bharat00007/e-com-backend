@@ -29,16 +29,26 @@ function computeEventHash(
     .digest('hex');
 }
 
-function sanitizePhone10(raw?: string | null): string {
+const inFlightBookings = new Set<string>();
+
+function requireValidPhone10(raw?: string | null): string {
   const digits = String(raw || '').replace(/\D/g, '');
-  if (digits.length >= 10) return digits.slice(-10);
-  return '9999999999';
+  if (digits.length < 10) {
+    throw new BadRequestError(
+      'Recipient phone number is missing or invalid. A 10-digit mobile number is required before booking.'
+    );
+  }
+  return digits.slice(-10);
 }
 
-function sanitizePincode6(raw?: string | number | null): number {
+function requireValidPincode6(raw?: string | number | null): number {
   const digits = String(raw || '').replace(/\D/g, '');
-  const parsed = Number(digits.slice(0, 6));
-  return Number.isFinite(parsed) && parsed >= 100000 ? parsed : 110001;
+  if (!/^[1-9][0-9]{5}$/.test(digits.slice(0, 6))) {
+    throw new BadRequestError(
+      'Delivery pincode is missing or invalid. A valid 6-digit Indian pincode is required before booking.'
+    );
+  }
+  return Number(digits.slice(0, 6));
 }
 
 export async function getOrCreateDeliveryConfig() {
@@ -70,6 +80,21 @@ export interface BookEkartOptions {
 }
 
 export async function bookOrderWithEkart(options: BookEkartOptions) {
+  if (inFlightBookings.has(options.orderId)) {
+    throw new ConflictError(
+      'A shipment booking request is already in progress for this order. Please wait.'
+    );
+  }
+  inFlightBookings.add(options.orderId);
+
+  try {
+    return await executeBookOrderWithEkart(options);
+  } finally {
+    inFlightBookings.delete(options.orderId);
+  }
+}
+
+async function executeBookOrderWithEkart(options: BookEkartOptions) {
   const order = await prisma.order.findUnique({
     where: { id: options.orderId },
     include: {
@@ -98,6 +123,16 @@ export async function bookOrderWithEkart(options: BookEkartOptions) {
   }
 
   const config = await getOrCreateDeliveryConfig();
+  if (!config.enabled) {
+    throw new BadRequestError(
+      'Ekart delivery integration is currently disabled in Delivery Settings.'
+    );
+  }
+  if (!config.pickupAlias.trim()) {
+    throw new BadRequestError(
+      'Pickup warehouse alias must be configured in Delivery Settings before booking.'
+    );
+  }
   if (!config.sellerAddress.trim() || !config.sellerGstTin.trim()) {
     throw new BadRequestError(
       'Seller address and GSTIN must be configured in Delivery Settings before booking with Ekart'
@@ -108,6 +143,18 @@ export async function bookOrderWithEkart(options: BookEkartOptions) {
   const dropAddressLine = [addr.addressLine1, addr.addressLine2, addr.landmark]
     .filter((v) => typeof v === 'string' && v.trim().length > 0)
     .join(', ');
+  if (dropAddressLine.trim().length < 5) {
+    throw new BadRequestError(
+      'Delivery street address is missing or too short. Please verify the shipping address before booking.'
+    );
+  }
+  const dropCity = typeof addr.city === 'string' ? addr.city.trim() : '';
+  const dropState = typeof addr.state === 'string' ? addr.state.trim() : '';
+  if (!dropCity || !dropState) {
+    throw new BadRequestError(
+      'Delivery city and state are required before booking with Ekart.'
+    );
+  }
 
   const totalAmount = Math.max(1, order.totalAmount);
   const taxValue = Math.max(0, order.taxAmount);
@@ -130,9 +177,15 @@ export async function bookOrderWithEkart(options: BookEkartOptions) {
   const width = Math.max(1, options.widthCm ?? config.defaultWidthCm);
   const height = Math.max(1, options.heightCm ?? config.defaultHeightCm);
 
-  const dropPhone = sanitizePhone10(
+  const dropPhone = requireValidPhone10(
     (addr.phone as string | undefined) || order.customerPhoneSnapshot
   );
+  const dropPin = requireValidPincode6(addr.pincode as string | number | undefined);
+  const rawAltDigits = String((addr.alternatePhone as string | undefined) || '').replace(/\D/g, '');
+  const altPhone =
+    rawAltDigits.length >= 10 && rawAltDigits.slice(-10) !== dropPhone
+      ? rawAltDigits.slice(-10)
+      : undefined;
 
   const payload = {
     seller_name: config.sellerName,
@@ -143,7 +196,7 @@ export async function bookOrderWithEkart(options: BookEkartOptions) {
     invoice_number: `INV-${order.orderNumber}`,
     invoice_date: order.createdAt.toISOString().slice(0, 10),
     consignee_name: String(addr.recipientName || order.customerNameSnapshot || 'Customer'),
-    consignee_alternate_phone: dropPhone,
+    ...(altPhone ? { consignee_alternate_phone: altPhone } : {}),
     products_desc: productsDesc,
     payment_mode: (isCod ? 'COD' : 'Prepaid') as 'COD' | 'Prepaid',
     category_of_goods: 'Pet Care',
@@ -159,13 +212,13 @@ export async function bookOrderWithEkart(options: BookEkartOptions) {
     width,
     return_reason: '',
     drop_location: {
-      address: dropAddressLine || 'Customer Address',
-      city: typeof addr.city === 'string' ? addr.city : '',
-      state: typeof addr.state === 'string' ? addr.state : '',
+      address: dropAddressLine,
+      city: dropCity,
+      state: dropState,
       country: 'India',
       name: String(addr.recipientName || order.customerNameSnapshot || 'Customer'),
       phone: Number(dropPhone),
-      pin: sanitizePincode6(addr.pincode as string | number | undefined),
+      pin: dropPin,
     },
     pickup_location: { name: config.pickupAlias },
     return_location: { name: config.returnAlias || config.pickupAlias },

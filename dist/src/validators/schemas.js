@@ -152,31 +152,97 @@ exports.subscriptionCreateSchema = zod_1.z.object({
 });
 exports.adminProductSchema = zod_1.z.object({
     body: zod_1.z.object({
-        slug: zod_1.z.string().trim().min(2),
-        name: zod_1.z.string().trim().min(2),
-        shortName: zod_1.z.string().trim().min(2),
-        kicker: zod_1.z.string().trim().min(2),
-        subtitle: zod_1.z.string().trim().min(2),
-        description: zod_1.z.string().trim().min(10),
-        categoryId: zod_1.z.string().min(1),
+        name: zod_1.z
+            .string({ required_error: 'Product name is required' })
+            .trim()
+            .min(2, 'Product name must contain at least 2 characters')
+            .max(160, 'Product name cannot exceed 160 characters'),
+        slug: zod_1.z
+            .string()
+            .trim()
+            .min(2, 'URL slug must contain at least 2 characters')
+            .max(160)
+            .optional()
+            .or(zod_1.z.literal('').transform(() => undefined)),
+        shortName: zod_1.z
+            .string()
+            .trim()
+            .max(100)
+            .optional()
+            .or(zod_1.z.literal('').transform(() => undefined)),
+        kicker: zod_1.z
+            .string()
+            .trim()
+            .max(100)
+            .optional()
+            .default('Natural Pet Care')
+            .or(zod_1.z.literal('').transform(() => 'Natural Pet Care')),
+        subtitle: zod_1.z
+            .string()
+            .trim()
+            .max(200)
+            .optional()
+            .default('')
+            .or(zod_1.z.literal('').transform(() => ''))
+            .or(zod_1.z.null().transform(() => '')),
+        description: zod_1.z
+            .string({ required_error: 'Description is required' })
+            .trim()
+            .min(10, 'Description must contain at least 10 characters')
+            .max(5000, 'Description cannot exceed 5000 characters'),
+        categoryId: zod_1.z.string({ required_error: 'Category is required' }).min(1, 'Please select a valid category'),
         petCategory: zod_1.z.enum(['CATS', 'DOGS', 'BOTH']).default('BOTH'),
-        badge: zod_1.z.string().optional(),
-        secondaryBadge: zod_1.z.string().optional(),
-        features: zod_1.z.array(zod_1.z.string()).default([]),
+        badge: zod_1.z
+            .string()
+            .trim()
+            .max(40)
+            .nullable()
+            .optional()
+            .transform((val) => (val && val.trim().length > 0 ? val.trim() : null)),
+        secondaryBadge: zod_1.z
+            .string()
+            .trim()
+            .max(40)
+            .nullable()
+            .optional()
+            .transform((val) => (val && val.trim().length > 0 ? val.trim() : null)),
+        features: zod_1.z
+            .array(zod_1.z.string().trim())
+            .default([])
+            .or(zod_1.z.string().transform((val) => val
+            .split('\n')
+            .map((s) => s.trim())
+            .filter(Boolean))),
         isFeatured: zod_1.z.boolean().default(false),
         isBestseller: zod_1.z.boolean().default(false),
         status: zod_1.z.enum(['DRAFT', 'ACTIVE', 'ARCHIVED']).optional().default('ACTIVE'),
         variants: zod_1.z
             .array(zod_1.z.object({
-            sku: zod_1.z.string().min(2),
-            packSizeLabel: zod_1.z.string().min(1),
-            weightGrams: zod_1.z.number().int().positive().optional(),
-            price: zod_1.z.number().int().positive(),
+            id: zod_1.z.string().optional(),
+            sku: zod_1.z
+                .string()
+                .trim()
+                .min(2, 'SKU must contain at least 2 characters')
+                .optional()
+                .or(zod_1.z.literal('').transform(() => undefined)),
+            packSizeLabel: zod_1.z
+                .string({ required_error: 'Pack size label is required' })
+                .trim()
+                .min(1, 'Pack size label is required'),
+            weightGrams: zod_1.z.number().int().positive().nullable().optional(),
+            price: zod_1.z
+                .number({ required_error: 'Price is required' })
+                .int('Price must be an integer in whole rupees')
+                .positive('Price must be greater than zero'),
             salePrice: zod_1.z.number().int().positive().nullable().optional(),
-            stockQuantity: zod_1.z.number().int().min(0).default(0),
+            stockQuantity: zod_1.z
+                .number()
+                .int('Stock quantity must be an integer')
+                .min(0, 'Stock quantity cannot be negative')
+                .default(0),
             isDefault: zod_1.z.boolean().default(false),
         }))
-            .min(1),
+            .min(1, 'At least one product variant is required'),
     }),
 });
 exports.customerProfileUpdateSchema = zod_1.z.object({
@@ -200,16 +266,28 @@ exports.customerProfileUpdateSchema = zod_1.z.object({
 exports.adminProductUpdateSchema = zod_1.z.object({
     body: zod_1.z
         .object({
-        slug: zod_1.z.string().trim().min(2).optional(),
-        name: zod_1.z.string().trim().min(2).max(160).optional(),
-        shortName: zod_1.z.string().trim().min(2).max(100).optional(),
-        kicker: zod_1.z.string().trim().min(2).max(100).optional(),
-        subtitle: zod_1.z.string().trim().min(2).max(200).optional(),
-        description: zod_1.z.string().trim().min(10).max(2000).optional(),
-        categoryId: zod_1.z.string().min(1).optional(),
+        slug: zod_1.z.string().trim().min(2, 'URL slug must contain at least 2 characters').max(160).optional(),
+        name: zod_1.z.string().trim().min(2, 'Product name must contain at least 2 characters').max(160).optional(),
+        shortName: zod_1.z.string().trim().max(100).optional().or(zod_1.z.literal('').transform(() => undefined)),
+        kicker: zod_1.z.string().trim().max(100).optional().or(zod_1.z.literal('').transform(() => 'Natural Pet Care')),
+        subtitle: zod_1.z.string().trim().max(200).optional().or(zod_1.z.literal('').transform(() => '')).or(zod_1.z.null().transform(() => '')),
+        description: zod_1.z.string().trim().min(10, 'Description must contain at least 10 characters').max(5000).optional(),
+        categoryId: zod_1.z.string().min(1, 'Please select a valid category').optional(),
         petCategory: zod_1.z.enum(['CATS', 'DOGS', 'BOTH']).optional(),
-        badge: zod_1.z.string().trim().max(40).nullable().optional(),
-        secondaryBadge: zod_1.z.string().trim().max(40).nullable().optional(),
+        badge: zod_1.z
+            .string()
+            .trim()
+            .max(40)
+            .nullable()
+            .optional()
+            .transform((val) => (val && val.trim().length > 0 ? val.trim() : null)),
+        secondaryBadge: zod_1.z
+            .string()
+            .trim()
+            .max(40)
+            .nullable()
+            .optional()
+            .transform((val) => (val && val.trim().length > 0 ? val.trim() : null)),
         features: zod_1.z.array(zod_1.z.string().trim()).optional(),
         isFeatured: zod_1.z.boolean().optional(),
         isBestseller: zod_1.z.boolean().optional(),
@@ -217,12 +295,12 @@ exports.adminProductUpdateSchema = zod_1.z.object({
         variants: zod_1.z
             .array(zod_1.z.object({
             id: zod_1.z.string().optional(),
-            sku: zod_1.z.string().min(2),
-            packSizeLabel: zod_1.z.string().min(1),
+            sku: zod_1.z.string().trim().min(2, 'SKU must contain at least 2 characters').optional().or(zod_1.z.literal('').transform(() => undefined)),
+            packSizeLabel: zod_1.z.string().trim().min(1, 'Pack size label is required'),
             weightGrams: zod_1.z.number().int().positive().nullable().optional(),
-            price: zod_1.z.number().int().positive(),
+            price: zod_1.z.number().int().positive('Price must be greater than zero'),
             salePrice: zod_1.z.number().int().positive().nullable().optional(),
-            stockQuantity: zod_1.z.number().int().min(0).default(0),
+            stockQuantity: zod_1.z.number().int().min(0, 'Stock quantity cannot be negative').default(0),
             isAvailable: zod_1.z.boolean().optional(),
             isDefault: zod_1.z.boolean().default(false),
         }))

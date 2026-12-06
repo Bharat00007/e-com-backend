@@ -4,6 +4,29 @@ exports.errorHandler = errorHandler;
 const zod_1 = require("zod");
 const errors_1 = require("../utils/errors");
 const env_1 = require("../config/env");
+function formatValidationFieldLabel(fieldKey) {
+    const parts = fieldKey.split('.');
+    const last = parts[parts.length - 1];
+    const labelMap = {
+        name: 'Product Name',
+        slug: 'URL Slug',
+        shortName: 'Short Name',
+        kicker: 'Kicker',
+        subtitle: 'Subtitle',
+        description: 'Description',
+        categoryId: 'Category',
+        petCategory: 'Pet Target',
+        badge: 'Badge Label',
+        secondaryBadge: 'Secondary Badge Label',
+        sku: 'Variant SKU',
+        packSizeLabel: 'Variant Pack Size',
+        price: 'Price',
+        salePrice: 'Sale Price',
+        stockQuantity: 'Stock Quantity',
+        variants: 'Product Variants',
+    };
+    return labelMap[last] || (last.charAt(0).toUpperCase() + last.slice(1));
+}
 function errorHandler(err, _req, res, _next) {
     if (err instanceof errors_1.AppError) {
         res.status(err.statusCode).json({
@@ -37,9 +60,12 @@ function errorHandler(err, _req, res, _next) {
             fieldErrors[fieldKey].push(issue.message);
         }
         const firstField = Object.keys(fieldErrors)[0];
-        const firstMessage = firstField
-            ? fieldErrors[firstField][0]
-            : 'Please check your input and try again.';
+        let firstMessage = 'Please check your input and try again.';
+        if (firstField && fieldErrors[firstField].length > 0) {
+            const rawMsg = fieldErrors[firstField][0];
+            const label = formatValidationFieldLabel(firstField);
+            firstMessage = `${label}: ${rawMsg}`;
+        }
         res.status(400).json({
             success: false,
             error: {
@@ -96,7 +122,11 @@ function errorHandler(err, _req, res, _next) {
             return;
         }
     }
-    console.error('Unhandled error:', err);
+    console.error('Unhandled error:', env_1.env.NODE_ENV === 'production'
+        ? err instanceof Error
+            ? err.message
+            : 'Unknown error'
+        : err);
     res.status(500).json({
         success: false,
         error: {

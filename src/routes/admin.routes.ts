@@ -2374,7 +2374,7 @@ router.get('/delivery/shipments', requireAdminRole('ORDER_MANAGER'), async (req:
     const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 25));
 
     const where: Prisma.OrderWhereInput = {
-        status: { in: ['CONFIRMED', 'PACKED', 'SHIPPED', 'OUT_FOR_DELIVERY', 'DELIVERED', 'CANCELLED'] },
+        status: { in: ['PENDING', 'CONFIRMED', 'PACKED', 'SHIPPED', 'OUT_FOR_DELIVERY', 'DELIVERED', 'CANCELLED'] },
     };
 
     if (tab === 'awaiting_approval') {
@@ -2384,6 +2384,8 @@ router.get('/delivery/shipments', requireAdminRole('ORDER_MANAGER'), async (req:
             { shipment: { is: { ekartTrackingId: null } } },
             { shipment: { is: { status: { in: ['PENDING', 'FAILED', 'CANCELLED'] } } } },
         ];
+    } else if (tab === 'new_orders') {
+        where.status = { in: ['PENDING', 'CONFIRMED'] };
     } else if (tab === 'ready_to_ship') {
         where.status = 'CONFIRMED';
     } else if (tab === 'booked') {

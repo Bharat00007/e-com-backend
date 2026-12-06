@@ -2,22 +2,27 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.isOriginAllowed = isOriginAllowed;
 const env_1 = require("../config/env");
-const allowedOrigins = env_1.env.FRONTEND_URL.split(',')
-    .map((o) => o.trim())
+const configuredOrigins = [
+    ...env_1.env.FRONTEND_URL.split(','),
+    ...env_1.env.ADMIN_URL.split(','),
+    ...env_1.env.CORS_ALLOWED_ORIGINS.split(','),
+    process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : '',
+]
+    .map((o) => o.trim().replace(/\/+$/, ''))
     .filter(Boolean);
 /** Checks if a request Origin is permitted for CORS and CSRF validation. */
 function isOriginAllowed(origin) {
     if (!origin)
         return true;
-    if (allowedOrigins.includes('*') || allowedOrigins.includes(origin))
+    const normalized = origin.trim().replace(/\/+$/, '');
+    if (configuredOrigins.includes(normalized))
         return true;
-    if (/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)) {
+    // Local development origins allowed in non-production environments
+    if (env_1.env.NODE_ENV !== 'production' && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(normalized)) {
         return true;
     }
-    if (/^https?:\/\/([a-z0-9-]+\.)*vercel\.app$/i.test(origin)) {
-        return true;
-    }
-    if (/^https?:\/\/([a-z0-9-]+\.)*thesniff\.co$/i.test(origin)) {
+    // Official production custom domain
+    if (/^https:\/\/([a-z0-9-]+\.)*thesniff\.co$/i.test(normalized)) {
         return true;
     }
     return false;

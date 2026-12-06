@@ -26,8 +26,24 @@ async function csrfProtection(req, _res, next) {
         next();
         return;
     }
-    // Razorpay webhooks are verified using HMAC-SHA256 webhook signature rather than browser cookies
-    if (req.path === '/payments/webhook' || req.originalUrl.endsWith('/payments/webhook')) {
+    // Payment and carrier webhooks are verified using HMAC-SHA256 signatures rather than browser cookies
+    if (req.path === '/payments/webhook' ||
+        req.originalUrl.endsWith('/payments/webhook') ||
+        req.path === '/shipping/ekart/webhook' ||
+        req.originalUrl.endsWith('/shipping/ekart/webhook')) {
+        next();
+        return;
+    }
+    // Session rotation endpoint issues fresh CSRF tokens after origin verification
+    if (req.path === '/auth/refresh' || req.originalUrl.endsWith('/auth/refresh')) {
+        next();
+        return;
+    }
+    // Admin routes authenticated via explicit Bearer tokens do not rely on ambient customer cookies
+    const authHeader = req.headers.authorization;
+    const isBearerAuth = Boolean(authHeader && authHeader.startsWith('Bearer '));
+    const isAdminRoute = req.path.startsWith('/admin') || req.originalUrl.includes('/admin') || req.originalUrl.includes('/auth/admin');
+    if (isBearerAuth && isAdminRoute) {
         next();
         return;
     }

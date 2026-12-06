@@ -25,7 +25,7 @@ export interface EkartCreateShipmentPayload {
   invoice_number: string;
   invoice_date: string;
   consignee_name: string;
-  consignee_alternate_phone: string;
+  consignee_alternate_phone?: string;
   products_desc: string;
   payment_mode: 'COD' | 'Prepaid' | 'Pickup';
   category_of_goods: string;
@@ -273,10 +273,11 @@ async function ekartJsonRequest<T>(
       return parsed as T;
     }
 
+    const p = parsed as { message?: string; description?: string; remark?: string; error?: string } | null;
     const message =
-      (parsed as { message?: string; remark?: string; error?: string } | null)?.message ||
-      (parsed as { remark?: string } | null)?.remark ||
-      (parsed as { error?: string } | null)?.error ||
+      (p?.description && p?.message && p.description !== p.message
+        ? `${p.description} (${p.message})`
+        : p?.description || p?.message || p?.remark || p?.error) ||
       `Ekart API error (${res.status})`;
 
     lastError = new EkartApiError(message, res.status, parsed);

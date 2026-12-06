@@ -17,7 +17,7 @@ function signAccessToken(payload) {
     });
 }
 function signRefreshToken(payload) {
-    return jsonwebtoken_1.default.sign(payload, env_1.env.JWT_REFRESH_SECRET, {
+    return jsonwebtoken_1.default.sign({ ...payload, jti: crypto_1.default.randomUUID() }, env_1.env.JWT_REFRESH_SECRET, {
         expiresIn: env_1.env.JWT_REFRESH_EXPIRES_IN,
     });
 }
