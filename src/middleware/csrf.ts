@@ -40,8 +40,13 @@ export async function csrfProtection(
     return;
   }
 
-  // Razorpay webhooks are verified using HMAC-SHA256 webhook signature rather than browser cookies
-  if (req.path === '/payments/webhook' || req.originalUrl.endsWith('/payments/webhook')) {
+  // Payment and carrier webhooks are verified using HMAC-SHA256 signatures rather than browser cookies
+  if (
+    req.path === '/payments/webhook' ||
+    req.originalUrl.endsWith('/payments/webhook') ||
+    req.path === '/shipping/ekart/webhook' ||
+    req.originalUrl.endsWith('/shipping/ekart/webhook')
+  ) {
     next();
     return;
   }

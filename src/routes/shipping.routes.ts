@@ -1,7 +1,10 @@
 import { Router, Request, Response } from 'express';
 import { prisma } from '../config/prisma';
+import { requireCustomerAuth } from '../middleware/auth';
 import { checkPincodeServiceability } from '../services/shippingProvider';
-import { NotFoundError } from '../utils/errors';
+import { verifyEkartWebhookSignature } from '../services/ekartService';
+import { processEkartWebhookPayload } from '../services/shipmentSyncService';
+import { BadRequestError, ForbiddenError, NotFoundError, UnauthorizedError } from '../utils/errors';
 
 const router = Router();
 
@@ -11,18 +14,79 @@ router.get('/pincode/:code', async (req: Request, res: Response) => {
   res.json({ success: true, data: result });
 });
 
-router.get('/track/:trackingNumber', async (req: Request, res: Response) => {
+router.get('/track/:trackingNumber', requireCustomerAuth, async (req: Request, res: Response) => {
   const trackingNumber = String(req.params.trackingNumber);
-  const shipment = await prisma.shipment.findUnique({
-    where: { trackingNumber },
-    include: {
+  const shipment = await prisma.shipment.findFirst({
+    where: {
+      OR: [{ trackingNumber }, { ekartTrackingId: trackingNumber }, { awbNumber: trackingNumber }],
+    },
+    select: {
+      id: true,
+      carrier: true,
+      serviceType: true,
+      trackingNumber: true,
+      awbNumber: true,
+      ekartTrackingId: true,
+      carrierTrackingUrl: true,
+      status: true,
+      pickupScheduledDate: true,
+      pickupConfirmedAt: true,
+      estimatedDelivery: true,
+      shippedAt: true,
+      deliveredAt: true,
+      ndrStatus: true,
+      deliveryAttempts: true,
+      events: {
+        orderBy: { eventTime: 'asc' },
+        select: {
+          id: true,
+          status: true,
+          rawStatus: true,
+          description: true,
+          location: true,
+          ndrStatus: true,
+          eventTime: true,
+        },
+      },
       order: {
-        select: { orderNumber: true, status: true, createdAt: true },
+        select: { customerId: true, orderNumber: true, status: true, createdAt: true },
       },
     },
   });
+
   if (!shipment) throw new NotFoundError('Shipment tracking record not found');
+  if (shipment.order.customerId !== req.customer!.id) {
+    throw new ForbiddenError('Not authorized to view tracking for this shipment');
+  }
+
   res.json({ success: true, data: shipment });
 });
+
+export async function ekartWebhookHandler(req: Request, res: Response): Promise<void> {
+  const signature = (
+    req.headers['x-ekart-signature'] ||
+    req.headers['x-webhook-signature'] ||
+    req.headers['x-hmac-sha256'] ||
+    req.headers['x-signature']
+  ) as string | undefined;
+
+  if (!signature) {
+    throw new UnauthorizedError('Missing Ekart webhook signature');
+  }
+
+  const rawBody = req.rawBody ? req.rawBody.toString('utf8') : JSON.stringify(req.body);
+  if (!verifyEkartWebhookSignature(rawBody, signature)) {
+    throw new UnauthorizedError('Invalid Ekart webhook signature');
+  }
+
+  if (!req.body || typeof req.body !== 'object') {
+    throw new BadRequestError('Invalid Ekart webhook payload');
+  }
+
+  const result = await processEkartWebhookPayload(req.body as Record<string, unknown>);
+  res.json({ success: true, ...result });
+}
+
+router.post('/ekart/webhook', ekartWebhookHandler);
 
 export default router;

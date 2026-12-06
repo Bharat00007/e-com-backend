@@ -135,7 +135,14 @@ export function errorHandler(
         }
     }
 
-    console.error('Unhandled error:', err);
+    console.error(
+        'Unhandled error:',
+        env.NODE_ENV === 'production'
+            ? err instanceof Error
+                ? err.message
+                : 'Unknown error'
+            : err
+    );
     res.status(500).json({
         success: false,
         error: {

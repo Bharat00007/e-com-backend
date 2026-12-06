@@ -68,14 +68,18 @@ describe('Product Catalog Synchronization, Cleanup & Image Fix Verification', { 
     }
   });
 
-  it('1.2 Should ensure admin-created "Naruto" product is present in public catalog and has image', async () => {
-    const res = await request(app).get('/api/v1/products/naruto');
+  it('1.2 Should ensure active catalog products have R2 images and removed items (naruto, one-piece) are excluded', async () => {
+    const res = await request(app).get('/api/v1/products/clumping-cat-litter');
     expect(res.status).toBe(200);
     expect(res.body.success).toBe(true);
-    expect(res.body.data.name).toBe('Naruto');
-    expect(res.body.data.slug).toBe('naruto');
+    expect(res.body.data.slug).toBe('clumping-cat-litter');
     expect(res.body.data.images.length).toBeGreaterThan(0);
     expect(res.body.data.images[0].url).toMatch(/^https?:\/\/|^\/uploads\//);
+
+    const narutoRes = await request(app).get('/api/v1/products/naruto');
+    expect(narutoRes.status).toBe(404);
+    const onePieceRes = await request(app).get('/api/v1/products/one-piece');
+    expect(onePieceRes.status).toBe(404);
   });
 
   // =========================================================================

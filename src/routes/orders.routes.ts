@@ -79,7 +79,11 @@ router.get('/:idOrNumber', async (req: Request, res: Response) => {
     },
     include: {
       items: true,
-      shipment: true,
+      shipment: {
+        include: {
+          events: { orderBy: { eventTime: 'asc' } },
+        },
+      },
       payments: true,
       history: { orderBy: { createdAt: 'asc' } },
     },
@@ -105,7 +109,11 @@ router.get('/:idOrNumber/tracking', async (req: Request, res: Response) => {
     },
     include: {
       items: true,
-      shipment: true,
+      shipment: {
+        include: {
+          events: { orderBy: { eventTime: 'asc' } },
+        },
+      },
       payments: true,
       history: { orderBy: { createdAt: 'asc' } },
     },
@@ -180,13 +188,28 @@ router.get('/:idOrNumber/tracking', async (req: Request, res: Response) => {
       shipment: order.shipment
         ? {
             carrier: order.shipment.carrier,
+            serviceType: order.shipment.serviceType,
             trackingNumber: order.shipment.trackingNumber,
             awbNumber: order.shipment.awbNumber,
+            ekartTrackingId: order.shipment.ekartTrackingId,
             carrierTrackingUrl,
             status: order.shipment.status,
+            pickupScheduledDate: order.shipment.pickupScheduledDate,
+            pickupConfirmedAt: order.shipment.pickupConfirmedAt,
             estimatedDelivery: order.shipment.estimatedDelivery,
             shippedAt: order.shipment.shippedAt,
             deliveredAt: order.shipment.deliveredAt,
+            ndrStatus: order.shipment.ndrStatus,
+            deliveryAttempts: order.shipment.deliveryAttempts,
+            events: order.shipment.events.map((ev) => ({
+              id: ev.id,
+              status: ev.status,
+              rawStatus: ev.rawStatus,
+              description: ev.description,
+              location: ev.location,
+              ndrStatus: ev.ndrStatus,
+              eventTime: ev.eventTime,
+            })),
           }
         : null,
       shippingAddress: order.shippingAddressSnapshot,

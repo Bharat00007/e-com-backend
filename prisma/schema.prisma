@@ -76,11 +76,16 @@ enum PaymentMethod {
 enum ShipmentStatus {
   PENDING
   MANIFESTED
+  PICKUP_SCHEDULED
   IN_TRANSIT
   OUT_FOR_DELIVERY
   DELIVERED
+  NDR
+  RTO_INITIATED
+  RTO_DELIVERED
   RETURNED
   CANCELLED
+  FAILED
 }
 
 enum DiscountType {
@@ -486,22 +491,113 @@ model Payment {
 }
 
 model Shipment {
-  id                 String         @id @default(cuid())
-  orderId            String         @unique
-  carrier            String         @default("Delhivery Express")
-  shippingMethod     String         @default("standard")
-  trackingNumber     String?        @unique
-  awbNumber          String?
-  carrierTrackingUrl String?
-  status             ShipmentStatus @default(PENDING)
-  estimatedDelivery  DateTime?
-  shippedAt          DateTime?
-  deliveredAt        DateTime?
-  trackingUpdates    Json?
-  createdAt          DateTime       @default(now())
-  updatedAt          DateTime       @updatedAt
+  id                  String         @id @default(cuid())
+  orderId             String         @unique
+  provider            String         @default("ekart")
+  carrier             String         @default("Ekart Logistics")
+  shippingMethod      String         @default("standard")
+  serviceType         String         @default("SURFACE")
+  trackingNumber      String?        @unique
+  awbNumber           String?
+  ekartTrackingId     String?        @unique
+  vendorName          String?
+  waybillNumber       String?
+  codWaybillNumber    String?
+  carrierTrackingUrl  String?
+  status              ShipmentStatus @default(PENDING)
+  paymentMode         String?
+  codAmount           Int            @default(0)
+  weightGrams         Int            @default(500)
+  lengthCm            Int            @default(20)
+  widthCm             Int            @default(15)
+  heightCm            Int            @default(10)
+  labelUrl            String?
+  manifestNumber      String?
+  manifestUrl         String?
+  pickupScheduledDate DateTime?
+  pickupConfirmedAt   DateTime?
+  approvedByAdminId   String?
+  approvedAt          DateTime?
+  ndrStatus           String?
+  ndrActions          Json?
+  deliveryAttempts    Int            @default(0)
+  estimatedDelivery   DateTime?
+  shippedAt           DateTime?
+  deliveredAt         DateTime?
+  lastSyncedAt        DateTime?
+  lastError           String?
+  trackingUpdates     Json?
+  rawResponse         Json?
+  createdAt           DateTime       @default(now())
+  updatedAt           DateTime       @updatedAt
 
-  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  order    Order                    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  events   ShipmentTrackingEvent[]
+  attempts ShipmentBookingAttempt[]
+
+  @@index([status])
+  @@index([awbNumber])
+}
+
+model ShipmentTrackingEvent {
+  id          String   @id @default(cuid())
+  shipmentId  String
+  status      String
+  rawStatus   String?
+  description String
+  location    String?
+  ndrStatus   String?
+  eventTime   DateTime
+  source      String   @default("POLL")
+  eventHash   String   @unique
+  rawPayload  Json?
+  createdAt   DateTime @default(now())
+
+  shipment Shipment @relation(fields: [shipmentId], references: [id], onDelete: Cascade)
+
+  @@index([shipmentId, eventTime])
+}
+
+model ShipmentBookingAttempt {
+  id              String   @id @default(cuid())
+  orderId         String
+  shipmentId      String?
+  adminId         String?
+  action          String
+  success         Boolean
+  httpStatus      Int?
+  errorMessage    String?
+  requestPayload  Json?
+  responsePayload Json?
+  createdAt       DateTime @default(now())
+
+  shipment Shipment? @relation(fields: [shipmentId], references: [id], onDelete: SetNull)
+
+  @@index([orderId, createdAt])
+  @@index([shipmentId, createdAt])
+}
+
+model DeliveryConfig {
+  id                    String    @id @default("ekart")
+  provider              String    @default("ekart")
+  enabled               Boolean   @default(true)
+  pickupAlias           String    @default("Primary Warehouse")
+  returnAlias           String    @default("Primary Warehouse")
+  sellerName            String    @default("The Sniff Co.")
+  sellerAddress         String    @default("")
+  sellerGstTin          String    @default("")
+  defaultServiceType    String    @default("SURFACE")
+  defaultWeightGrams    Int       @default(500)
+  defaultLengthCm       Int       @default(20)
+  defaultWidthCm        Int       @default(15)
+  defaultHeightCm       Int       @default(10)
+  autoSyncEnabled       Boolean   @default(true)
+  webhookId             String?
+  webhookUrl            String?
+  lastConnectionStatus  String?
+  lastConnectionChecked DateTime?
+  lastConnectionError   String?
+  updatedAt             DateTime  @updatedAt
 }
 
 // ==========================================

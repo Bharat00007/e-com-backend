@@ -1,9 +1,17 @@
 import { env } from '../config/env';
+import {
+  buildEkartTrackingUrl,
+  checkEkartPincodeServiceability,
+  isEkartConfigured,
+} from './ekartService';
 
 export interface PincodeServiceability {
   pincode: string;
   serviceable: boolean;
   codAvailable: boolean;
+  maxCodAmount?: number;
+  city?: string;
+  state?: string;
   estimatedDays: string;
   provider: string;
   configuredWithLiveCarrier: boolean;
@@ -30,11 +38,34 @@ export async function checkPincodeServiceability(pincode: string): Promise<Pinco
       codAvailable: false,
       estimatedDays: 'N/A',
       provider: 'indian-postal-validator',
-      configuredWithLiveCarrier: false,
+      configuredWithLiveCarrier: isEkartConfigured(),
     };
   }
 
-  // Modular carrier hook: when Shiprocket credentials are configured, call Shiprocket API here.
+  if (isEkartConfigured()) {
+    try {
+      const ekartRes = await checkEkartPincodeServiceability(pincode);
+      const details = ekartRes.details;
+      const serviceable = Boolean(ekartRes.status && details?.forward_drop !== false);
+      const metroPrefixes = ['11', '40', '41', '56', '60', '50', '70', '38'];
+      const isMetro = metroPrefixes.some((p) => pincode.startsWith(p));
+
+      return {
+        pincode,
+        serviceable,
+        codAvailable: serviceable && Boolean(details?.cod),
+        maxCodAmount: details?.max_cod_amount,
+        city: details?.city,
+        state: details?.state,
+        estimatedDays: serviceable ? (isMetro ? '2–3 business days' : '3–6 business days') : 'Not serviceable',
+        provider: 'ekart',
+        configuredWithLiveCarrier: true,
+      };
+    } catch {
+      // Fallback to postal zone validation if Ekart serviceability API is temporarily unreachable
+    }
+  }
+
   const metroPrefixes = ['11', '40', '41', '56', '60', '50', '70', '38'];
   const isMetro = metroPrefixes.some((p) => pincode.startsWith(p));
 
@@ -43,17 +74,20 @@ export async function checkPincodeServiceability(pincode: string): Promise<Pinco
     serviceable: true,
     codAvailable: true,
     estimatedDays: isMetro ? '1–2 business days' : '3–5 business days',
-    provider: isShiprocketConfigured() ? 'shiprocket' : 'modular-india-zone',
-    configuredWithLiveCarrier: isShiprocketConfigured(),
+    provider: isEkartConfigured() ? 'ekart-fallback' : 'modular-india-zone',
+    configuredWithLiveCarrier: isEkartConfigured(),
   };
 }
 
 export function buildCarrierTrackingUrl(carrier?: string | null, trackingNumber?: string | null): string | null {
-  if (!carrier || !trackingNumber) return null;
-  const c = carrier.toLowerCase().trim();
+  if (!trackingNumber) return null;
+  const c = (carrier || '').toLowerCase().trim();
   const num = encodeURIComponent(trackingNumber.trim());
   if (!num) return null;
 
+  if (!c || c.includes('ekart')) {
+    return buildEkartTrackingUrl(trackingNumber);
+  }
   if (c.includes('delhivery')) {
     return `https://www.delhivery.com/track/package/${num}`;
   }

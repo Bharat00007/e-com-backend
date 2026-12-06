@@ -7,6 +7,8 @@ const envSchema = z.object({
     NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
     PORT: z.coerce.number().int().positive().default(4000),
     FRONTEND_URL: z.string().default('http://localhost:5173'),
+    ADMIN_URL: z.string().default('http://localhost:5174'),
+    CORS_ALLOWED_ORIGINS: z.string().default(''),
     DATABASE_URL: z
         .string()
         .default('postgresql://postgres:postgres@localhost:5432/the_sniff_co?schema=public'),
@@ -36,9 +38,18 @@ const envSchema = z.object({
     R2_BUCKET_NAME: z.string().default(''),
     R2_S3_ENDPOINT: z.string().default(''),
     R2_PUBLIC_BASE_URL: z.string().default(''),
-    SHIPPING_PROVIDER: z.enum(['modular', 'shiprocket']).default('modular'),
+    SHIPPING_PROVIDER: z.enum(['modular', 'shiprocket', 'ekart']).default('ekart'),
     SHIPROCKET_EMAIL: z.string().default(''),
     SHIPROCKET_PASSWORD: z.string().default(''),
+    EKART_BASE_URL: z.string().default('https://app.elite.ekartlogistics.in'),
+    EKART_CLIENT_ID: z.string().default(''),
+    EKART_USERNAME: z.string().default(''),
+    EKART_PASSWORD: z.string().default(''),
+    EKART_WEBHOOK_SECRET: z.string().default(''),
+    EKART_PICKUP_ALIAS: z.string().default('Primary Warehouse'),
+    EKART_SELLER_NAME: z.string().default('The Sniff Co.'),
+    EKART_SELLER_ADDRESS: z.string().default(''),
+    EKART_SELLER_GST_TIN: z.string().default(''),
     OTP_MODE: z.enum(['development', 'production']).default('development'),
     ENABLE_TEST_OTP: z
         .string()

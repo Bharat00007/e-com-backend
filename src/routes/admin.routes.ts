@@ -1,5 +1,6 @@
 import { Router, Request, Response } from 'express';
 import multer from 'multer';
+import { z } from 'zod';
 import { prisma } from '../config/prisma';
 import { requireAdminAuth, requireAdminRole } from '../middleware/auth';
 import { validate } from '../middleware/validate';
@@ -17,6 +18,21 @@ import {
 } from '../validators/schemas';
 import { storeProductImage } from '../services/storageProvider';
 import { r2MediaService } from '../services/r2MediaService';
+import {
+    downloadEkartLabel,
+    getEkartConfigStatus,
+    isEkartConfigured,
+    testEkartConnection,
+} from '../services/ekartService';
+import {
+    bookOrderWithEkart,
+    cancelEkartShipmentForOrder,
+    generateManifestForOrder,
+    getOrCreateDeliveryConfig,
+    handleEkartNdrForOrder,
+    scheduleEkartPickupForOrder,
+    syncEkartTrackingForOrder,
+} from '../services/shipmentSyncService';
 import { BadRequestError, NotFoundError } from '../utils/errors';
 import {
     Prisma,
@@ -1622,13 +1638,19 @@ router.post(
 );
 
 // ==========================================
-// CUSTOMER MANAGEMENT (PHASE 8)
+// USER / CUSTOMER MANAGEMENT (PHASE 8)
 // ==========================================
 router.get(
     '/customers',
     requireAdminRole('SUPPORT_AGENT'),
     async (req: Request, res: Response) => {
-        const { search, page = '1', limit = '50' } = req.query as Record<string, string | undefined>;
+        const {
+            search,
+            status,
+            sort = 'newest',
+            page = '1',
+            limit = '50',
+        } = req.query as Record<string, string | undefined>;
 
         const pageNum = Math.max(1, Number(page) || 1);
         const limitNum = Math.min(100, Math.max(1, Number(limit) || 50));
@@ -1643,6 +1665,21 @@ router.get(
             ];
         }
 
+        if (status && ['ACTIVE', 'PENDING_VERIFICATION', 'SUSPENDED', 'DELETED'].includes(status.toUpperCase())) {
+            where.status = status.toUpperCase() as Prisma.EnumAccountStatusFilter['equals'];
+        }
+
+        const orderBy: Prisma.CustomerOrderByWithRelationInput =
+            sort === 'oldest'
+                ? { createdAt: 'asc' }
+                : sort === 'name_asc'
+                  ? { fullName: 'asc' }
+                  : sort === 'name_desc'
+                    ? { fullName: 'desc' }
+                    : sort === 'orders_desc'
+                      ? { orders: { _count: 'desc' } }
+                      : { createdAt: 'desc' };
+
         const [customers, total] = await Promise.all([
             prisma.customer.findMany({
                 where,
@@ -1652,14 +1689,21 @@ router.get(
                     email: true,
                     phone: true,
                     status: true,
+                    emailVerified: true,
                     createdAt: true,
+                    updatedAt: true,
                     _count: { select: { orders: true, subscriptions: true } },
                     orders: {
                         where: { status: { notIn: ['CANCELLED', 'REFUNDED'] } },
                         select: { totalAmount: true },
                     },
+                    sessions: {
+                        take: 1,
+                        orderBy: { lastActivityAt: 'desc' },
+                        select: { lastActivityAt: true },
+                    },
                 },
-                orderBy: { createdAt: 'desc' },
+                orderBy,
                 skip,
                 take: limitNum,
             }),
@@ -1674,12 +1718,19 @@ router.get(
                 email: c.email,
                 phone: c.phone,
                 status: c.status,
+                emailVerified: c.emailVerified,
                 createdAt: c.createdAt,
+                updatedAt: c.updatedAt,
+                lastActivityAt: c.sessions[0]?.lastActivityAt ?? null,
                 orderCount: c._count.orders,
                 subscriptionCount: c._count.subscriptions,
                 totalSpend,
             };
         });
+
+        if (sort === 'spend_desc') {
+            formatted.sort((a, b) => b.totalSpend - a.totalSpend);
+        }
 
         const totalPages = Math.max(1, Math.ceil(total / limitNum));
         const hasNextPage = pageNum < totalPages;
@@ -1726,24 +1777,135 @@ router.get(
                 marketingConsent: true,
                 emailVerified: true,
                 createdAt: true,
-                addresses: true,
+                updatedAt: true,
+                addresses: {
+                    orderBy: [{ isDefault: 'desc' }, { createdAt: 'desc' }],
+                },
                 orders: {
-                    take: 20,
+                    take: 25,
                     orderBy: { createdAt: 'desc' },
                     select: {
                         id: true,
                         orderNumber: true,
                         totalAmount: true,
                         status: true,
+                        paymentStatus: true,
                         paymentMethod: true,
                         createdAt: true,
                     },
                 },
+                sessions: {
+                    take: 10,
+                    orderBy: { lastActivityAt: 'desc' },
+                    select: {
+                        id: true,
+                        userAgent: true,
+                        lastActivityAt: true,
+                        expiresAt: true,
+                        revokedAt: true,
+                        createdAt: true,
+                    },
+                },
+                _count: { select: { orders: true, subscriptions: true } },
             },
         });
 
-        if (!customer) throw new NotFoundError('Customer not found');
-        res.json({ success: true, data: customer });
+        if (!customer) throw new NotFoundError('User not found');
+
+        const now = new Date();
+        const activeSessionCount = customer.sessions.filter(
+            (s) => !s.revokedAt && s.expiresAt > now
+        ).length;
+        const totalSpend = customer.orders
+            .filter((o) => !['CANCELLED', 'REFUNDED'].includes(o.status))
+            .reduce((sum, o) => sum + o.totalAmount, 0);
+
+        res.json({
+            success: true,
+            data: {
+                ...customer,
+                orderCount: customer._count.orders,
+                subscriptionCount: customer._count.subscriptions,
+                totalSpend,
+                activeSessionCount,
+                lastActivityAt: customer.sessions[0]?.lastActivityAt ?? null,
+            },
+        });
+    }
+);
+
+const updateCustomerStatusSchema = z.object({
+    status: z.enum(['ACTIVE', 'SUSPENDED']),
+    reason: z.string().trim().max(300).optional(),
+});
+
+router.patch(
+    '/customers/:id/status',
+    requireAdminRole('SUPER_ADMIN'),
+    async (req: Request, res: Response) => {
+        const id = String(req.params.id);
+        const parsed = updateCustomerStatusSchema.safeParse(req.body);
+        if (!parsed.success) {
+            throw new BadRequestError('Invalid status update payload. Allowed status: ACTIVE, SUSPENDED.');
+        }
+
+        const existing = await prisma.customer.findUnique({
+            where: { id },
+            select: { id: true, fullName: true, email: true, status: true },
+        });
+        if (!existing) throw new NotFoundError('User not found');
+
+        const { status: nextStatus, reason } = parsed.data;
+        const now = new Date();
+
+        const updated = await prisma.$transaction(async (tx) => {
+            const customer = await tx.customer.update({
+                where: { id },
+                data: { status: nextStatus },
+                select: {
+                    id: true,
+                    fullName: true,
+                    email: true,
+                    phone: true,
+                    status: true,
+                    emailVerified: true,
+                    createdAt: true,
+                    updatedAt: true,
+                },
+            });
+
+            if (nextStatus !== 'ACTIVE') {
+                await tx.customerSession.updateMany({
+                    where: { customerId: id, revokedAt: null },
+                    data: { revokedAt: now },
+                });
+                await tx.refreshToken.updateMany({
+                    where: { customerId: id, revokedAt: null },
+                    data: { revokedAt: now },
+                });
+            }
+
+            if (req.admin?.id) {
+                await tx.auditLog.create({
+                    data: {
+                        adminId: req.admin.id,
+                        action: nextStatus === 'ACTIVE' ? 'USER_ACTIVATED' : 'USER_SUSPENDED',
+                        entityType: 'Customer',
+                        entityId: id,
+                        metadata: {
+                            previousStatus: existing.status,
+                            newStatus: nextStatus,
+                            reason: reason || null,
+                        },
+                        ipAddress: req.ip || null,
+                    },
+                });
+            }
+
+            return customer;
+        });
+
+        res.json({ success: true, data: updated });
     }
 );
 
@@ -2046,6 +2208,350 @@ router.get('/audit-logs', requireAdminRole('SUPER_ADMIN'), async (_req: Request,
         take: 100,
     });
     res.json({ success: true, data: logs });
+});
+
+// ==========================================
+// EKART DELIVERY MANAGEMENT & LOGISTICS
+// ==========================================
+
+const deliverySettingsSchema = z.object({
+    enabled: z.boolean().optional(),
+    pickupAlias: z.string().trim().min(1).max(120).optional(),
+    returnAlias: z.string().trim().min(1).max(120).optional(),
+    sellerName: z.string().trim().min(1).max(120).optional(),
+    sellerAddress: z.string().trim().max(500).optional(),
+    sellerGstTin: z.string().trim().max(30).optional(),
+    defaultServiceType: z.enum(['SURFACE', 'EXPRESS']).optional(),
+    defaultWeightGrams: z.coerce.number().int().min(1).max(50000).optional(),
+    defaultLengthCm: z.coerce.number().int().min(1).max(300).optional(),
+    defaultWidthCm: z.coerce.number().int().min(1).max(300).optional(),
+    defaultHeightCm: z.coerce.number().int().min(1).max(300).optional(),
+    autoSyncEnabled: z.boolean().optional(),
+});
+
+const bookEkartSchema = z.object({
+    serviceType: z.enum(['SURFACE', 'EXPRESS']).optional(),
+    weightGrams: z.coerce.number().int().min(1).max(50000).optional(),
+    lengthCm: z.coerce.number().int().min(1).max(300).optional(),
+    widthCm: z.coerce.number().int().min(1).max(300).optional(),
+    heightCm: z.coerce.number().int().min(1).max(300).optional(),
+    preferredDispatchDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+    delayedDispatch: z.boolean().optional(),
+});
+
+const schedulePickupSchema = z.object({
+    dispatchDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+});
+
+const ndrActionSchema = z.object({
+    action: z.enum(['Re-Attempt', 'RTO']),
+    date: z.coerce.number().int().positive().optional(),
+    phone: z.string().regex(/^\d{10}$/).optional(),
+    address: z.string().trim().min(5).max(400).optional(),
+    instructions: z.string().trim().max(300).optional(),
+});
+
+router.get('/delivery/overview', requireAdminRole('ORDER_MANAGER'), async (_req: Request, res: Response) => {
+    const [
+        awaitingApprovalCount,
+        pickupScheduledCount,
+        inTransitCount,
+        deliveredCount,
+        exceptionCount,
+        failedBookingCount,
+        config,
+    ] = await Promise.all([
+        prisma.order.count({
+            where: {
+                status: 'PACKED',
+                OR: [
+                    { shipment: { is: null } },
+                    { shipment: { is: { ekartTrackingId: null } } },
+                    { shipment: { is: { status: { in: ['PENDING', 'FAILED', 'CANCELLED'] } } } },
+                ],
+            },
+        }),
+        prisma.shipment.count({ where: { status: { in: ['MANIFESTED', 'PICKUP_SCHEDULED'] } } }),
+        prisma.shipment.count({ where: { status: { in: ['IN_TRANSIT', 'OUT_FOR_DELIVERY'] } } }),
+        prisma.shipment.count({ where: { status: 'DELIVERED' } }),
+        prisma.shipment.count({ where: { status: { in: ['NDR', 'RTO_INITIATED', 'RTO_DELIVERED', 'RETURNED'] } } }),
+        prisma.shipment.count({ where: { status: 'FAILED' } }),
+        getOrCreateDeliveryConfig(),
+    ]);
+
+    res.json({
+        success: true,
+        data: {
+            stats: {
+                awaitingApprovalCount,
+                pickupScheduledCount,
+                inTransitCount,
+                deliveredCount,
+                exceptionCount,
+                failedBookingCount,
+            },
+            ekart: getEkartConfigStatus(),
+            config,
+        },
+    });
+});
+
+router.get('/delivery/settings', requireAdminRole('ORDER_MANAGER'), async (_req: Request, res: Response) => {
+    const config = await getOrCreateDeliveryConfig();
+    res.json({
+        success: true,
+        data: {
+            config,
+            ekart: getEkartConfigStatus(),
+        },
+    });
+});
+
+router.patch('/delivery/settings', requireAdminRole('SUPER_ADMIN'), async (req: Request, res: Response) => {
+    const parsed = deliverySettingsSchema.safeParse(req.body);
+    if (!parsed.success) {
+        throw new BadRequestError('Invalid delivery settings payload');
+    }
+
+    await getOrCreateDeliveryConfig();
+    const updated = await prisma.deliveryConfig.update({
+        where: { id: 'ekart' },
+        data: parsed.data,
+    });
+    await logAdminAction(req, 'UPDATE_DELIVERY_SETTINGS', 'DeliveryConfig', 'ekart', parsed.data);
+    res.json({ success: true, data: updated });
+});
+
+router.post('/delivery/test-connection', requireAdminRole('ORDER_MANAGER'), async (_req: Request, res: Response) => {
+    await getOrCreateDeliveryConfig();
+    if (!isEkartConfigured()) {
+        await prisma.deliveryConfig.update({
+            where: { id: 'ekart' },
+            data: {
+                lastConnectionStatus: 'NOT_CONFIGURED',
+                lastConnectionChecked: new Date(),
+                lastConnectionError: 'EKART_CLIENT_ID, EKART_USERNAME, or EKART_PASSWORD missing in backend/.env',
+            },
+        });
+        return res.json({
+            success: true,
+            data: {
+                ok: false,
+                message: 'Ekart credentials are not configured in backend environment variables.',
+            },
+        });
+    }
+
+    try {
+        const result = await testEkartConnection();
+        await prisma.deliveryConfig.update({
+            where: { id: 'ekart' },
+            data: {
+                lastConnectionStatus: result.ok ? 'CONNECTED' : 'ERROR',
+                lastConnectionChecked: new Date(),
+                lastConnectionError: result.ok ? null : result.message,
+            },
+        });
+        res.json({ success: true, data: result });
+    } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Connection test failed';
+        await prisma.deliveryConfig.update({
+            where: { id: 'ekart' },
+            data: {
+                lastConnectionStatus: 'ERROR',
+                lastConnectionChecked: new Date(),
+                lastConnectionError: msg,
+            },
+        });
+        res.json({ success: true, data: { ok: false, message: msg } });
+    }
+});
+
+router.get('/delivery/shipments', requireAdminRole('ORDER_MANAGER'), async (req: Request, res: Response) => {
+    const tab = String(req.query.tab || 'all');
+    const search = String(req.query.search || '').trim();
+    const page = Math.max(1, Number(req.query.page) || 1);
+    const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 25));
+
+    const where: Prisma.OrderWhereInput = {
+        status: { in: ['CONFIRMED', 'PACKED', 'SHIPPED', 'OUT_FOR_DELIVERY', 'DELIVERED', 'CANCELLED'] },
+    };
+
+    if (tab === 'awaiting_approval') {
+        where.status = 'PACKED';
+        where.OR = [
+            { shipment: { is: null } },
+            { shipment: { is: { ekartTrackingId: null } } },
+            { shipment: { is: { status: { in: ['PENDING', 'FAILED', 'CANCELLED'] } } } },
+        ];
+    } else if (tab === 'ready_to_ship') {
+        where.status = 'CONFIRMED';
+    } else if (tab === 'booked') {
+        where.shipment = { is: { status: { in: ['MANIFESTED', 'PICKUP_SCHEDULED'] } } };
+    } else if (tab === 'in_transit') {
+        where.shipment = { is: { status: { in: ['IN_TRANSIT', 'OUT_FOR_DELIVERY'] } } };
+    } else if (tab === 'exceptions') {
+        where.shipment = { is: { status: { in: ['NDR', 'RTO_INITIATED', 'RTO_DELIVERED', 'RETURNED', 'FAILED'] } } };
+    } else if (tab === 'delivered') {
+        where.shipment = { is: { status: 'DELIVERED' } };
+    }
+
+    if (search) {
+        where.AND = [
+            {
+                OR: [
+                    { orderNumber: { contains: search, mode: 'insensitive' } },
+                    { customerNameSnapshot: { contains: search, mode: 'insensitive' } },
+                    { customerPhoneSnapshot: { contains: search, mode: 'insensitive' } },
+                    { shipment: { is: { trackingNumber: { contains: search, mode: 'insensitive' } } } },
+                    { shipment: { is: { awbNumber: { contains: search, mode: 'insensitive' } } } },
+                    { shipment: { is: { ekartTrackingId: { contains: search, mode: 'insensitive' } } } },
+                ],
+            },
+        ];
+    }
+
+    const [items, total] = await Promise.all([
+        prisma.order.findMany({
+            where,
+            include: {
+                items: true,
+                shipment: {
+                    include: {
+                        events: { orderBy: { eventTime: 'desc' }, take: 20 },
+                        attempts: { orderBy: { createdAt: 'desc' }, take: 10 },
+                    },
+                },
+            },
+            orderBy: { createdAt: 'desc' },
+            skip: (page - 1) * limit,
+            take: limit,
+        }),
+        prisma.order.count({ where }),
+    ]);
+
+    res.json({
+        success: true,
+        data: items,
+        meta: {
+            total,
+            page,
+            limit,
+            totalPages: Math.max(1, Math.ceil(total / limit)),
+        },
+    });
+});
+
+router.post('/delivery/orders/:orderId/book-ekart', requireAdminRole('ORDER_MANAGER'), async (req: Request, res: Response) => {
+    const orderId = String(req.params.orderId);
+    const parsed = bookEkartSchema.safeParse(req.body || {});
+    if (!parsed.success) {
+        throw new BadRequestError('Invalid Ekart booking payload');
+    }
+
+    const shipment = await bookOrderWithEkart({
+        orderId,
+        adminId: req.admin!.id,
+        ...parsed.data,
+    });
+    await logAdminAction(req, 'BOOK_EKART_SHIPMENT', 'Shipment', shipment.id, {
+        orderId,
+        ekartTrackingId: shipment.ekartTrackingId,
+        awbNumber: shipment.awbNumber,
+    });
+    res.json({ success: true, data: shipment });
+});
+
+router.post('/delivery/orders/:orderId/schedule-pickup', requireAdminRole('ORDER_MANAGER'), async (req: Request, res: Response) => {
+    const orderId = String(req.params.orderId);
+    const parsed = schedulePickupSchema.safeParse(req.body);
+    if (!parsed.success) {
+        throw new BadRequestError('Valid dispatchDate (YYYY-MM-DD) is required');
+    }
+
+    const shipment = await scheduleEkartPickupForOrder(orderId, parsed.data.dispatchDate, req.admin!.id);
+    await logAdminAction(req, 'SCHEDULE_EKART_PICKUP', 'Shipment', shipment.id, parsed.data);
+    res.json({ success: true, data: shipment });
+});
+
+router.get('/delivery/orders/:orderId/label', requireAdminRole('ORDER_MANAGER'), async (req: Request, res: Response) => {
+    const orderId = String(req.params.orderId);
+    const shipment = await prisma.shipment.findUnique({ where: { orderId } });
+    if (!shipment || !shipment.ekartTrackingId) {
+        throw new NotFoundError('No Ekart shipment found for this order');
+    }
+
+    const label = await downloadEkartLabel([shipment.ekartTrackingId], false);
+    if (!label.buffer) {
+        throw new BadRequestError('Ekart did not return a PDF label');
+    }
+
+    res.setHeader('Content-Type', label.contentType || 'application/pdf');
+    res.setHeader('Content-Disposition', `inline; filename="ekart-label-${shipment.ekartTrackingId}.pdf"`);
+    res.send(label.buffer);
+});
+
+router.post('/delivery/orders/:orderId/manifest', requireAdminRole('ORDER_MANAGER'), async (req: Request, res: Response) => {
+    const orderId = String(req.params.orderId);
+    const shipment = await generateManifestForOrder(orderId, req.admin!.id);
+    await logAdminAction(req, 'GENERATE_EKART_MANIFEST', 'Shipment', shipment.id, {
+        manifestNumber: shipment.manifestNumber,
+    });
+    res.json({ success: true, data: shipment });
+});
+
+router.post('/delivery/orders/:orderId/sync-tracking', requireAdminRole('ORDER_MANAGER'), async (req: Request, res: Response) => {
+    const orderId = String(req.params.orderId);
+    const shipment = await syncEkartTrackingForOrder(orderId);
+    res.json({ success: true, data: shipment });
+});
+
+router.post('/delivery/orders/:orderId/cancel', requireAdminRole('ORDER_MANAGER'), async (req: Request, res: Response) => {
+    const orderId = String(req.params.orderId);
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : undefined;
+    const shipment = await cancelEkartShipmentForOrder(orderId, req.admin!.id, reason);
+    await logAdminAction(req, 'CANCEL_EKART_SHIPMENT', 'Shipment', shipment.id, { reason });
+    res.json({ success: true, data: shipment });
+});
+
+router.post('/delivery/orders/:orderId/ndr', requireAdminRole('ORDER_MANAGER'), async (req: Request, res: Response) => {
+    const orderId = String(req.params.orderId);
+    const parsed = ndrActionSchema.safeParse(req.body);
+    if (!parsed.success) {
+        throw new BadRequestError('Invalid NDR action payload');
+    }
+
+    const shipment = await handleEkartNdrForOrder(orderId, req.admin!.id, parsed.data);
+    await logAdminAction(req, 'SUBMIT_EKART_NDR', 'Shipment', shipment.id, parsed.data);
+    res.json({ success: true, data: shipment });
+});
+
+router.post('/delivery/sync-active', requireAdminRole('ORDER_MANAGER'), async (_req: Request, res: Response) => {
+    const activeShipments = await prisma.shipment.findMany({
+        where: {
+            provider: 'ekart',
+            ekartTrackingId: { not: null },
+            status: { in: ['MANIFESTED', 'PICKUP_SCHEDULED', 'IN_TRANSIT', 'OUT_FOR_DELIVERY', 'NDR', 'RTO_INITIATED'] },
+        },
+        take: 30,
+        orderBy: { lastSyncedAt: 'asc' },
+    });
+
+    let synced = 0;
+    let failed = 0;
+    for (const s of activeShipments) {
+        try {
+            await syncEkartTrackingForOrder(s.orderId);
+            synced++;
+        } catch {
+            failed++;
+        }
+    }
+
+    res.json({
+        success: true,
+        data: { checked: activeShipments.length, synced, failed },
+    });
 });
 
 export default router;

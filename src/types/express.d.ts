@@ -4,6 +4,7 @@ declare global {
   namespace Express {
     interface Request {
       requestId?: string;
+      rawBody?: Buffer;
       customer?: {
         id: string;
         email: string | null;

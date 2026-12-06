@@ -27,6 +27,15 @@ router.post('/create-gateway-order', requireCustomerAuth, async (req: Request, r
   if (order.customerId !== req.customer!.id) {
     throw new ForbiddenError('Not authorized to pay for this order');
   }
+  if (order.paymentMethod === 'COD') {
+    throw new BadRequestError('Cash on Delivery orders do not require online payment gateway checkout');
+  }
+  if (order.paymentStatus === 'CAPTURED') {
+    throw new BadRequestError('Order payment has already been captured');
+  }
+  if (order.status === 'CANCELLED' || order.status === 'REFUNDED') {
+    throw new BadRequestError('Cannot initiate payment for a cancelled or refunded order');
+  }
 
   const gatewayOrder = await createRazorpayOrder(order.orderNumber, order.totalAmount);
 
@@ -53,6 +62,19 @@ router.post('/verify', requireCustomerAuth, validate(verifyPaymentSchema), async
   if (!existingOrder) throw new NotFoundError('Order not found');
   if (existingOrder.customerId !== req.customer!.id) {
     throw new ForbiddenError('Not authorized to verify this payment');
+  }
+  if (existingOrder.paymentMethod === 'COD') {
+    throw new BadRequestError('COD orders cannot be verified as Razorpay online payments');
+  }
+  if (existingOrder.paymentStatus === 'CAPTURED') {
+    return res.json({ success: true, data: existingOrder });
+  }
+
+  const gatewayPayment = await prisma.payment.findFirst({
+    where: { orderId, gatewayOrderId: razorpayOrderId },
+  });
+  if (!gatewayPayment) {
+    throw new BadRequestError('Payment order reference does not match this order');
   }
 
   const isValid = verifyRazorpaySignature(razorpayOrderId, razorpayPaymentId, razorpaySignature);
@@ -90,7 +112,7 @@ router.post('/webhook', async (req: Request, res: Response) => {
   const signature = req.headers['x-razorpay-signature'] as string | undefined;
   if (!signature) throw new BadRequestError('Missing webhook signature');
 
-  const rawBody = JSON.stringify(req.body);
+  const rawBody = req.rawBody ? req.rawBody.toString('utf8') : JSON.stringify(req.body);
   if (!verifyRazorpayWebhookSignature(rawBody, signature)) {
     throw new BadRequestError('Invalid webhook signature');
   }
