@@ -11,6 +11,7 @@ exports.generateManifestForOrder = generateManifestForOrder;
 exports.handleEkartNdrForOrder = handleEkartNdrForOrder;
 exports.applyTrackSnapshotToShipment = applyTrackSnapshotToShipment;
 exports.syncEkartTrackingForOrder = syncEkartTrackingForOrder;
+exports.reconcileActiveEkartShipments = reconcileActiveEkartShipments;
 exports.processEkartWebhookPayload = processEkartWebhookPayload;
 const crypto_1 = __importDefault(require("crypto"));
 const client_1 = require("@prisma/client");
@@ -76,15 +77,20 @@ async function executeBookOrderWithEkart(options) {
     });
     if (!order)
         throw new errors_1.NotFoundError('Order not found');
+    if (order.isArchived) {
+        throw new errors_1.BadRequestError('Archived test orders cannot be booked for shipment.');
+    }
     if (order.status === 'CANCELLED' || order.status === 'REFUNDED') {
         throw new errors_1.BadRequestError('Cannot book shipment for a cancelled or refunded order');
     }
     if (order.status !== 'PACKED') {
         throw new errors_1.BadRequestError('Order must be marked as PACKED (Ready to Ship) before booking with Ekart');
     }
+    if (order.shipment?.status === 'CANCELLED') {
+        throw new errors_1.ConflictError('Cancelled shipments cannot be re-booked through an ordinary retry. Review the order before creating a new shipment.');
+    }
     if (order.shipment?.ekartTrackingId &&
-        order.shipment.status !== 'FAILED' &&
-        order.shipment.status !== 'CANCELLED') {
+        order.shipment.status !== 'FAILED') {
         throw new errors_1.ConflictError(`Shipment is already booked with Ekart (Tracking ID: ${order.shipment.ekartTrackingId})`);
     }
     const config = await getOrCreateDeliveryConfig();
@@ -209,6 +215,8 @@ async function executeBookOrderWithEkart(options) {
                         : null,
                     approvedByAdminId: options.adminId,
                     approvedAt: now,
+                    statusSource: 'EKART_API',
+                    lastSyncedAt: now,
                     lastError: null,
                     rawResponse: ekartRes,
                 },
@@ -235,6 +243,8 @@ async function executeBookOrderWithEkart(options) {
                         : null,
                     approvedByAdminId: options.adminId,
                     approvedAt: now,
+                    statusSource: 'EKART_API',
+                    lastSyncedAt: now,
                     lastError: null,
                     rawResponse: ekartRes,
                 },
@@ -383,7 +393,13 @@ async function cancelEkartShipmentForOrder(orderId, adminId, reason) {
     return prisma_1.prisma.$transaction(async (tx) => {
         const updated = await tx.shipment.update({
             where: { id: shipment.id },
-            data: { status: 'CANCELLED', lastError: null },
+            data: {
+                status: 'CANCELLED',
+                cancelledAt: new Date(),
+                statusSource: 'ADMIN',
+                lastSyncedAt: new Date(),
+                lastError: null,
+            },
         });
         await tx.shipmentBookingAttempt.create({
             data: {
@@ -469,6 +485,15 @@ async function applyTrackSnapshotToShipment(shipmentId, trackData, source) {
     const mappedShipmentStatus = (0, ekartService_1.mapEkartStatusToShipmentStatus)(trackData.track?.status);
     const mappedOrderStatus = (0, ekartService_1.mapShipmentStatusToOrderStatus)(mappedShipmentStatus);
     const now = new Date();
+    const statusSource = source === 'WEBHOOK' ? 'EKART_WEBHOOK' : 'EKART_POLL';
+    // Determine the latest timestamp from this snapshot to guard against out-of-order events
+    const detailTimes = (Array.isArray(trackData.track?.details) ? trackData.track.details : [])
+        .map((d) => (typeof d.ctime === 'number' ? d.ctime : 0))
+        .filter((t) => t > 0);
+    const topCtime = typeof trackData.track?.ctime === 'number' && trackData.track.ctime > 0 ? trackData.track.ctime : 0;
+    const maxMs = Math.max(topCtime, ...detailTimes, 0);
+    const incomingEventTime = maxMs > 0 ? new Date(maxMs) : now;
+    const isStaleEvent = Boolean(shipment.lastEventTime && incomingEventTime < shipment.lastEventTime);
     const eventsToInsert = [];
     const details = Array.isArray(trackData.track?.details) ? trackData.track.details : [];
     for (const d of details) {
@@ -510,10 +535,23 @@ async function applyTrackSnapshotToShipment(shipmentId, trackData, source) {
                 skipDuplicates: true,
             });
         }
+        if (isStaleEvent) {
+            return tx.shipment.update({
+                where: { id: shipment.id },
+                data: { lastSyncedAt: now, lastError: null },
+                include: { events: { orderBy: { eventTime: 'desc' } } },
+            });
+        }
+        const cancelledAtValue = mappedShipmentStatus === 'CANCELLED'
+            ? shipment.cancelledAt ?? incomingEventTime
+            : shipment.cancelledAt;
         const updatedShipment = await tx.shipment.update({
             where: { id: shipment.id },
             data: {
                 status: mappedShipmentStatus,
+                statusSource,
+                lastEventTime: incomingEventTime,
+                cancelledAt: cancelledAtValue,
                 ndrStatus: trackData.track?.ndrStatus || null,
                 ndrActions: (trackData.track?.ndrActions ?? client_1.Prisma.JsonNull),
                 deliveryAttempts: trackData.track?.attempts ?? shipment.deliveryAttempts,
@@ -533,7 +571,20 @@ async function applyTrackSnapshotToShipment(shipmentId, trackData, source) {
             },
             include: { events: { orderBy: { eventTime: 'desc' } } },
         });
-        if (mappedOrderStatus &&
+        if (mappedShipmentStatus === 'CANCELLED' && shipment.status !== 'CANCELLED') {
+            await tx.orderStatusHistory.create({
+                data: {
+                    orderId: shipment.orderId,
+                    status: shipment.order.status,
+                    note: `Ekart shipment cancelled (${trackData.track?.desc || trackData.track?.status || 'Cancelled in Ekart'})`,
+                    updatedBy: `ekart:${source.toLowerCase()}`,
+                    carrier: shipment.carrier,
+                    trackingNumber: shipment.ekartTrackingId || shipment.trackingNumber,
+                    carrierTrackingUrl: shipment.carrierTrackingUrl,
+                },
+            });
+        }
+        else if (mappedOrderStatus &&
             mappedOrderStatus !== shipment.order.status &&
             !['CANCELLED', 'REFUNDED'].includes(shipment.order.status)) {
             await tx.order.update({
@@ -565,8 +616,42 @@ async function syncEkartTrackingForOrder(orderId) {
     if (!shipment || !shipment.ekartTrackingId) {
         throw new errors_1.NotFoundError('No Ekart shipment found for this order');
     }
-    const trackData = await (0, ekartService_1.trackEkartShipment)(shipment.ekartTrackingId);
-    return applyTrackSnapshotToShipment(shipment.id, trackData, 'POLL');
+    try {
+        const trackData = await (0, ekartService_1.trackEkartShipment)(shipment.ekartTrackingId);
+        return await applyTrackSnapshotToShipment(shipment.id, trackData, 'POLL');
+    }
+    catch (err) {
+        const msg = err instanceof Error ? err.message : 'Ekart tracking sync failed';
+        await prisma_1.prisma.shipment.update({
+            where: { id: shipment.id },
+            data: { lastError: msg },
+        }).catch(() => { });
+        throw err;
+    }
+}
+async function reconcileActiveEkartShipments() {
+    const activeShipments = await prisma_1.prisma.shipment.findMany({
+        where: {
+            provider: 'ekart',
+            ekartTrackingId: { not: null },
+            order: { isArchived: false },
+            status: { in: ['MANIFESTED', 'PICKUP_SCHEDULED', 'IN_TRANSIT', 'OUT_FOR_DELIVERY', 'NDR', 'RTO_INITIATED'] },
+        },
+        take: 30,
+        orderBy: { lastSyncedAt: 'asc' },
+    });
+    let synced = 0;
+    let failed = 0;
+    for (const s of activeShipments) {
+        try {
+            await syncEkartTrackingForOrder(s.orderId);
+            synced++;
+        }
+        catch {
+            failed++;
+        }
+    }
+    return { checked: activeShipments.length, synced, failed };
 }
 async function processEkartWebhookPayload(payload) {
     const trackingId = (typeof payload.id === 'string' && payload.id) ||

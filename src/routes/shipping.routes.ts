@@ -3,7 +3,8 @@ import { prisma } from '../config/prisma';
 import { requireCustomerAuth } from '../middleware/auth';
 import { checkPincodeServiceability } from '../services/shippingProvider';
 import { verifyEkartWebhookSignature } from '../services/ekartService';
-import { processEkartWebhookPayload } from '../services/shipmentSyncService';
+import { processEkartWebhookPayload, reconcileActiveEkartShipments } from '../services/shipmentSyncService';
+import { env } from '../config/env';
 import { BadRequestError, ForbiddenError, NotFoundError, UnauthorizedError } from '../utils/errors';
 
 const router = Router();
@@ -34,6 +35,10 @@ router.get('/track/:trackingNumber', requireCustomerAuth, async (req: Request, r
       estimatedDelivery: true,
       shippedAt: true,
       deliveredAt: true,
+      cancelledAt: true,
+      statusSource: true,
+      lastSyncedAt: true,
+      lastError: true,
       ndrStatus: true,
       deliveryAttempts: true,
       events: {
@@ -88,5 +93,17 @@ export async function ekartWebhookHandler(req: Request, res: Response): Promise<
 }
 
 router.post('/ekart/webhook', ekartWebhookHandler);
+
+// Scheduled reconciliation endpoint (e.g. Vercel Cron) — read-only Ekart tracking poll
+router.get('/ekart/reconcile', async (req: Request, res: Response) => {
+  const cronSecret = process.env.CRON_SECRET || env.EKART_WEBHOOK_SECRET;
+  const authHeader = req.headers.authorization || '';
+  const provided = authHeader.replace(/^Bearer\s+/i, '').trim() || String(req.headers['x-cron-secret'] || '');
+  if (cronSecret && provided !== cronSecret) {
+    throw new UnauthorizedError('Invalid reconciliation secret');
+  }
+  const result = await reconcileActiveEkartShipments();
+  res.json({ success: true, data: result });
+});
 
 export default router;

@@ -362,8 +362,9 @@ function mapShipmentStatusToOrderStatus(shipmentStatus) {
             return 'OUT_FOR_DELIVERY';
         case 'DELIVERED':
             return 'DELIVERED';
+        // Keep shipment cancellation separate from order cancellation:
+        // cancelling a shipment in Ekart must not overwrite the entire Order status.
         case 'CANCELLED':
-            return 'CANCELLED';
         default:
             return null;
     }

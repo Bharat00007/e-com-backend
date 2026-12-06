@@ -32,6 +32,7 @@ import {
     handleEkartNdrForOrder,
     scheduleEkartPickupForOrder,
     syncEkartTrackingForOrder,
+    reconcileActiveEkartShipments,
 } from '../services/shipmentSyncService';
 import { BadRequestError, NotFoundError } from '../utils/errors';
 import {
@@ -127,7 +128,7 @@ router.get('/dashboard/summary', async (req: Request, res: Response) => {
     // Sequential execution to cleanly reuse the single connection pool socket
     const orderStatusCounts = await prisma.order.groupBy({
         by: ['status'],
-        where: orderDateWhere,
+        where: { isArchived: false, ...orderDateWhere },
         _count: { id: true },
     });
 
@@ -137,7 +138,7 @@ router.get('/dashboard/summary', async (req: Request, res: Response) => {
     });
 
     const ordersToday = await prisma.order.count({
-        where: { createdAt: { gte: startOfDay } },
+        where: { isArchived: false, createdAt: { gte: startOfDay } },
     });
 
     const totalCustomers = await prisma.customer.count();
@@ -148,6 +149,7 @@ router.get('/dashboard/summary', async (req: Request, res: Response) => {
 
     const nonCancelledOrders = await prisma.order.findMany({
         where: {
+            isArchived: false,
             status: { notIn: ['CANCELLED', 'REFUNDED'] },
             ...orderDateWhere,
         },
@@ -270,7 +272,7 @@ router.get('/dashboard/analytics', async (req: Request, res: Response) => {
     const cutoffDate = periodFilter.gte || new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
 
     const ordersInPeriod = await prisma.order.findMany({
-        where: { createdAt: { gte: cutoffDate } },
+        where: { isArchived: false, createdAt: { gte: cutoffDate } },
         select: {
             id: true,
             createdAt: true,
@@ -1247,7 +1249,7 @@ router.get(
         const limitNum = Math.min(100, Math.max(1, Number(limit) || 50));
         const skip = (pageNum - 1) * limitNum;
 
-        const where: Prisma.OrderWhereInput = {};
+        const where: Prisma.OrderWhereInput = { isArchived: false };
 
         if (status && status !== 'ALL') {
             if (['PENDING', 'CONFIRMED', 'PACKED', 'SHIPPED', 'OUT_FOR_DELIVERY', 'DELIVERED', 'CANCELLED', 'REFUNDED'].includes(status.toUpperCase())) {
@@ -2263,19 +2265,20 @@ router.get('/delivery/overview', requireAdminRole('ORDER_MANAGER'), async (_req:
     ] = await Promise.all([
         prisma.order.count({
             where: {
+                isArchived: false,
                 status: 'PACKED',
                 OR: [
                     { shipment: { is: null } },
                     { shipment: { is: { ekartTrackingId: null } } },
-                    { shipment: { is: { status: { in: ['PENDING', 'FAILED', 'CANCELLED'] } } } },
+                    { shipment: { is: { status: { in: ['PENDING', 'FAILED'] } } } },
                 ],
             },
         }),
-        prisma.shipment.count({ where: { status: { in: ['MANIFESTED', 'PICKUP_SCHEDULED'] } } }),
-        prisma.shipment.count({ where: { status: { in: ['IN_TRANSIT', 'OUT_FOR_DELIVERY'] } } }),
-        prisma.shipment.count({ where: { status: 'DELIVERED' } }),
-        prisma.shipment.count({ where: { status: { in: ['NDR', 'RTO_INITIATED', 'RTO_DELIVERED', 'RETURNED'] } } }),
-        prisma.shipment.count({ where: { status: 'FAILED' } }),
+        prisma.shipment.count({ where: { order: { isArchived: false }, status: { in: ['MANIFESTED', 'PICKUP_SCHEDULED'] } } }),
+        prisma.shipment.count({ where: { order: { isArchived: false }, status: { in: ['IN_TRANSIT', 'OUT_FOR_DELIVERY'] } } }),
+        prisma.shipment.count({ where: { order: { isArchived: false }, status: 'DELIVERED' } }),
+        prisma.shipment.count({ where: { order: { isArchived: false }, status: { in: ['NDR', 'RTO_INITIATED', 'RTO_DELIVERED', 'RETURNED'] } } }),
+        prisma.shipment.count({ where: { order: { isArchived: false }, status: 'FAILED' } }),
         getOrCreateDeliveryConfig(),
     ]);
 
@@ -2374,6 +2377,7 @@ router.get('/delivery/shipments', requireAdminRole('ORDER_MANAGER'), async (req:
     const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 25));
 
     const where: Prisma.OrderWhereInput = {
+        isArchived: false,
         status: { in: ['PENDING', 'CONFIRMED', 'PACKED', 'SHIPPED', 'OUT_FOR_DELIVERY', 'DELIVERED', 'CANCELLED'] },
     };
 
@@ -2382,7 +2386,7 @@ router.get('/delivery/shipments', requireAdminRole('ORDER_MANAGER'), async (req:
         where.OR = [
             { shipment: { is: null } },
             { shipment: { is: { ekartTrackingId: null } } },
-            { shipment: { is: { status: { in: ['PENDING', 'FAILED', 'CANCELLED'] } } } },
+            { shipment: { is: { status: { in: ['PENDING', 'FAILED'] } } } },
         ];
     } else if (tab === 'new_orders') {
         where.status = { in: ['PENDING', 'CONFIRMED'] };
@@ -2393,7 +2397,7 @@ router.get('/delivery/shipments', requireAdminRole('ORDER_MANAGER'), async (req:
     } else if (tab === 'in_transit') {
         where.shipment = { is: { status: { in: ['IN_TRANSIT', 'OUT_FOR_DELIVERY'] } } };
     } else if (tab === 'exceptions') {
-        where.shipment = { is: { status: { in: ['NDR', 'RTO_INITIATED', 'RTO_DELIVERED', 'RETURNED', 'FAILED'] } } };
+        where.shipment = { is: { status: { in: ['NDR', 'RTO_INITIATED', 'RTO_DELIVERED', 'RETURNED', 'FAILED', 'CANCELLED'] } } };
     } else if (tab === 'delivered') {
         where.shipment = { is: { status: 'DELIVERED' } };
     }
@@ -2529,30 +2533,10 @@ router.post('/delivery/orders/:orderId/ndr', requireAdminRole('ORDER_MANAGER'), 
 });
 
 router.post('/delivery/sync-active', requireAdminRole('ORDER_MANAGER'), async (_req: Request, res: Response) => {
-    const activeShipments = await prisma.shipment.findMany({
-        where: {
-            provider: 'ekart',
-            ekartTrackingId: { not: null },
-            status: { in: ['MANIFESTED', 'PICKUP_SCHEDULED', 'IN_TRANSIT', 'OUT_FOR_DELIVERY', 'NDR', 'RTO_INITIATED'] },
-        },
-        take: 30,
-        orderBy: { lastSyncedAt: 'asc' },
-    });
-
-    let synced = 0;
-    let failed = 0;
-    for (const s of activeShipments) {
-        try {
-            await syncEkartTrackingForOrder(s.orderId);
-            synced++;
-        } catch {
-            failed++;
-        }
-    }
-
+    const data = await reconcileActiveEkartShipments();
     res.json({
         success: true,
-        data: { checked: activeShipments.length, synced, failed },
+        data,
     });
 });
 

@@ -7,6 +7,7 @@ const auth_1 = require("../middleware/auth");
 const shippingProvider_1 = require("../services/shippingProvider");
 const ekartService_1 = require("../services/ekartService");
 const shipmentSyncService_1 = require("../services/shipmentSyncService");
+const env_1 = require("../config/env");
 const errors_1 = require("../utils/errors");
 const router = (0, express_1.Router)();
 router.get('/pincode/:code', async (req, res) => {
@@ -34,6 +35,10 @@ router.get('/track/:trackingNumber', auth_1.requireCustomerAuth, async (req, res
             estimatedDelivery: true,
             shippedAt: true,
             deliveredAt: true,
+            cancelledAt: true,
+            statusSource: true,
+            lastSyncedAt: true,
+            lastError: true,
             ndrStatus: true,
             deliveryAttempts: true,
             events: {
@@ -79,4 +84,15 @@ async function ekartWebhookHandler(req, res) {
     res.json({ success: true, ...result });
 }
 router.post('/ekart/webhook', ekartWebhookHandler);
+// Scheduled reconciliation endpoint (e.g. Vercel Cron) — read-only Ekart tracking poll
+router.get('/ekart/reconcile', async (req, res) => {
+    const cronSecret = process.env.CRON_SECRET || env_1.env.EKART_WEBHOOK_SECRET;
+    const authHeader = req.headers.authorization || '';
+    const provided = authHeader.replace(/^Bearer\s+/i, '').trim() || String(req.headers['x-cron-secret'] || '');
+    if (cronSecret && provided !== cronSecret) {
+        throw new errors_1.UnauthorizedError('Invalid reconciliation secret');
+    }
+    const result = await (0, shipmentSyncService_1.reconcileActiveEkartShipments)();
+    res.json({ success: true, data: result });
+});
 exports.default = router;
