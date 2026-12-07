@@ -23,6 +23,7 @@ const envSchema = z.object({
     RAZORPAY_KEY_ID: z.string().default(''),
     RAZORPAY_KEY_SECRET: z.string().default(''),
     RAZORPAY_WEBHOOK_SECRET: z.string().default(''),
+    RAZORPAY_MODE: z.enum(['test', 'live']).default('test'),
     STORAGE_PROVIDER: z.enum(['local', 'cloudinary', 's3', 'r2']).default('local'),
     CLOUDINARY_CLOUD_NAME: z.string().default(''),
     CLOUDINARY_API_KEY: z.string().default(''),

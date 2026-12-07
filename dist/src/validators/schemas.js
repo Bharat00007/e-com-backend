@@ -229,7 +229,11 @@ exports.adminProductSchema = zod_1.z.object({
                 .string({ required_error: 'Pack size label is required' })
                 .trim()
                 .min(1, 'Pack size label is required'),
-            weightGrams: zod_1.z.number().int().positive().nullable().optional(),
+            volumeMl: zod_1.z.number().int().positive().max(100000).nullable().optional(),
+            weightGrams: zod_1.z.number().int().positive().max(100000).nullable().optional(),
+            shippingWeightGrams: zod_1.z.number().int().positive().max(100000).nullable().optional(),
+            packagingWeightGrams: zod_1.z.number().int().min(0).max(50000).optional(),
+            weightStatus: zod_1.z.enum(['ESTIMATED', 'VERIFIED']).optional(),
             price: zod_1.z
                 .number({ required_error: 'Price is required' })
                 .int('Price must be an integer in whole rupees')
@@ -297,7 +301,11 @@ exports.adminProductUpdateSchema = zod_1.z.object({
             id: zod_1.z.string().optional(),
             sku: zod_1.z.string().trim().min(2, 'SKU must contain at least 2 characters').optional().or(zod_1.z.literal('').transform(() => undefined)),
             packSizeLabel: zod_1.z.string().trim().min(1, 'Pack size label is required'),
-            weightGrams: zod_1.z.number().int().positive().nullable().optional(),
+            volumeMl: zod_1.z.number().int().positive().max(100000).nullable().optional(),
+            weightGrams: zod_1.z.number().int().positive().max(100000).nullable().optional(),
+            shippingWeightGrams: zod_1.z.number().int().positive().max(100000).nullable().optional(),
+            packagingWeightGrams: zod_1.z.number().int().min(0).max(50000).optional(),
+            weightStatus: zod_1.z.enum(['ESTIMATED', 'VERIFIED']).optional(),
             price: zod_1.z.number().int().positive('Price must be greater than zero'),
             salePrice: zod_1.z.number().int().positive().nullable().optional(),
             stockQuantity: zod_1.z.number().int().min(0, 'Stock quantity cannot be negative').default(0),

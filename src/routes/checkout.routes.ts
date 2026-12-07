@@ -6,6 +6,7 @@ import { validate } from '../middleware/validate';
 import { checkoutCreateOrderSchema } from '../validators/schemas';
 import { AppError, BadRequestError, ConflictError } from '../utils/errors';
 import { calculateCartTotals } from '../services/cartCalculator';
+import { buildOrderItemWeightSnapshot, calculateOrderShipmentWeight } from '../services/weightCalculator';
 import { checkPincodeServiceability } from '../services/shippingProvider';
 import { isRazorpayConfigured } from '../services/paymentGateway';
 import { validateGuestSession } from '../services/sessionService';
@@ -249,6 +250,19 @@ router.post(
         );
 
         const orderNumber = `SNC-${Math.floor(10000 + Math.random() * 90000)}`;
+        const deliveryConfig = await prisma.deliveryConfig.findUnique({ where: { id: 'ekart' } });
+        const orderWeightCalc = calculateOrderShipmentWeight(
+            cart.items.map((item) => ({
+                productName: item.variant.product.name,
+                packSizeLabel: item.variant.packSizeLabel,
+                sku: item.variant.sku,
+                quantity: item.quantity,
+                netWeightGrams: item.variant.weightGrams,
+                shippingWeightGrams: item.variant.shippingWeightGrams,
+                packagingWeightGrams: item.variant.packagingWeightGrams,
+            })),
+            deliveryConfig?.outerPackagingWeightGrams ?? 0
+        );
 
         // Verify purchasability and stock availability before atomic batch transaction
         for (const item of cart.items) {
@@ -306,6 +320,7 @@ router.post(
                     shippingCharge: totals.shippingCharge,
                     taxAmount: totals.taxAmount,
                     totalAmount: totals.totalAmount,
+                    totalWeightGrams: orderWeightCalc.finalShipmentWeightGrams,
                     items: {
                         create: cart.items.map((item) => {
                             const unitPrice = item.variant.salePrice ?? item.variant.price;
@@ -315,6 +330,7 @@ router.post(
                                     100
                                 )
                                 : 0;
+                            const weightSnapshot = buildOrderItemWeightSnapshot(item.variant, item.quantity);
                             return {
                                 variantId: item.variantId,
                                 productName: item.variant.product.name,
@@ -326,6 +342,7 @@ router.post(
                                 lineTotal: unitPrice * item.quantity - discountApplied,
                                 isSubscription: item.isSubscription,
                                 frequencyWeeks: item.frequencyWeeks,
+                                ...weightSnapshot,
                             };
                         }),
                     },

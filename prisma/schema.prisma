@@ -73,6 +73,11 @@ enum PaymentMethod {
   COD
 }
 
+enum WeightStatus {
+  ESTIMATED
+  VERIFIED
+}
+
 enum ShipmentStatus {
   PENDING
   MANIFESTED
@@ -327,9 +332,14 @@ model ProductVariant {
   id            String   @id @default(cuid())
   productId     String
   sku           String   @unique
-  packSizeLabel String
-  weightGrams   Int?
-  price         Int
+  packSizeLabel        String
+  volumeMl             Int?
+  weightGrams          Int?
+  shippingWeightGrams  Int?
+  packagingWeightGrams Int           @default(0)
+  weightStatus         WeightStatus  @default(ESTIMATED)
+  weightUpdatedAt      DateTime?
+  price                Int
   salePrice     Int?
   pricePerUnit  String?
   stockQuantity Int      @default(0)
@@ -413,6 +423,7 @@ model Order {
   shippingCharge         Int           @default(0)
   taxAmount              Int           @default(0)
   totalAmount            Int
+  totalWeightGrams       Int?
   notes                  String?
   isArchived             Boolean       @default(false)
   archivedAt             DateTime?
@@ -444,8 +455,13 @@ model OrderItem {
   discountApplied Int     @default(0)
   quantity        Int
   lineTotal       Int
-  isSubscription  Boolean @default(false)
-  frequencyWeeks  Int?
+  isSubscription          Boolean @default(false)
+  frequencyWeeks          Int?
+  netWeightGrams          Int?
+  shippingWeightGrams     Int?
+  packagingWeightGrams    Int          @default(0)
+  lineShippingWeightGrams Int?
+  weightStatus            WeightStatus @default(ESTIMATED)
 
   order   Order          @relation(fields: [orderId], references: [id], onDelete: Cascade)
   variant ProductVariant @relation(fields: [variantId], references: [id])
@@ -593,9 +609,10 @@ model DeliveryConfig {
   sellerName            String    @default("The Sniff Co.")
   sellerAddress         String    @default("")
   sellerGstTin          String    @default("")
-  defaultServiceType    String    @default("SURFACE")
-  defaultWeightGrams    Int       @default(500)
-  defaultLengthCm       Int       @default(20)
+  defaultServiceType        String    @default("SURFACE")
+  defaultWeightGrams        Int       @default(500)
+  outerPackagingWeightGrams Int       @default(0)
+  defaultLengthCm           Int       @default(20)
   defaultWidthCm        Int       @default(15)
   defaultHeightCm       Int       @default(10)
   autoSyncEnabled       Boolean   @default(true)

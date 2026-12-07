@@ -9,26 +9,63 @@ export interface GatewayOrderResult {
   currency: 'INR';
   keyId: string;
   isConfigured: boolean;
+  mode: 'test' | 'live';
+}
+
+export interface RazorpayPaymentEntity {
+  id: string;
+  order_id: string;
+  amount: number;
+  currency: string;
+  status: string;
+  method?: string;
+  error_code?: string | null;
+  error_description?: string | null;
+  error_reason?: string | null;
+}
+
+export function isRazorpayTestKey(keyId: string): boolean {
+  return keyId.startsWith('rzp_test_');
 }
 
 export function isRazorpayConfigured(): boolean {
-  return Boolean(
-    env.RAZORPAY_KEY_ID &&
-      env.RAZORPAY_KEY_SECRET &&
-      !env.RAZORPAY_KEY_ID.includes('placeholder') &&
-      !env.RAZORPAY_KEY_SECRET.includes('replace_with')
-  );
+  if (
+    !env.RAZORPAY_KEY_ID ||
+    !env.RAZORPAY_KEY_SECRET ||
+    env.RAZORPAY_KEY_ID.includes('placeholder') ||
+    env.RAZORPAY_KEY_SECRET.includes('replace_with')
+  ) {
+    return false;
+  }
+  // Enforce Test Mode when RAZORPAY_MODE=test: never allow Live keys
+  if (env.RAZORPAY_MODE === 'test' && !isRazorpayTestKey(env.RAZORPAY_KEY_ID)) {
+    return false;
+  }
+  return true;
 }
 
 export function getPaymentConfigurationStatus() {
   const available = isRazorpayConfigured();
+  const isLiveKeyBlocked =
+    env.RAZORPAY_MODE === 'test' &&
+    Boolean(env.RAZORPAY_KEY_ID) &&
+    !isRazorpayTestKey(env.RAZORPAY_KEY_ID);
+
   return {
     onlinePaymentsAvailable: available,
     provider: 'razorpay' as const,
-    message: available
-      ? 'Online payment is configured and ready.'
-      : 'Online payment is not configured yet.',
+    mode: env.RAZORPAY_MODE,
+    isTestMode: env.RAZORPAY_MODE === 'test',
+    message: isLiveKeyBlocked
+      ? 'Live Razorpay key blocked because RAZORPAY_MODE=test is enforced.'
+      : available
+        ? `Online payment is configured (${env.RAZORPAY_MODE.toUpperCase()} mode).`
+        : 'Online payment is not configured yet.',
   };
+}
+
+function getRazorpayAuthHeader(): string {
+  return `Basic ${Buffer.from(`${env.RAZORPAY_KEY_ID}:${env.RAZORPAY_KEY_SECRET}`).toString('base64')}`;
 }
 
 export async function createRazorpayOrder(
@@ -39,17 +76,16 @@ export async function createRazorpayOrder(
 
   if (!isRazorpayConfigured()) {
     throw new AppError(
-      'Razorpay merchant credentials are not configured in backend/.env. Set RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET for test or live mode.',
+      'Razorpay TEST credentials are not configured in backend/.env. Set RAZORPAY_KEY_ID (rzp_test_...) and RAZORPAY_KEY_SECRET.',
       503,
       'PAYMENT_GATEWAY_NOT_CONFIGURED'
     );
   }
 
-  const auth = Buffer.from(`${env.RAZORPAY_KEY_ID}:${env.RAZORPAY_KEY_SECRET}`).toString('base64');
   const response = await fetch('https://api.razorpay.com/v1/orders', {
     method: 'POST',
     headers: {
-      Authorization: `Basic ${auth}`,
+      Authorization: getRazorpayAuthHeader(),
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({
@@ -72,7 +108,26 @@ export async function createRazorpayOrder(
     currency: 'INR',
     keyId: env.RAZORPAY_KEY_ID,
     isConfigured: true,
+    mode: env.RAZORPAY_MODE,
   };
+}
+
+export async function fetchRazorpayPayment(paymentId: string): Promise<RazorpayPaymentEntity> {
+  if (!isRazorpayConfigured()) {
+    throw new AppError('Razorpay credentials are not configured.', 503, 'PAYMENT_GATEWAY_NOT_CONFIGURED');
+  }
+
+  const response = await fetch(`https://api.razorpay.com/v1/payments/${encodeURIComponent(paymentId)}`, {
+    method: 'GET',
+    headers: { Authorization: getRazorpayAuthHeader() },
+  });
+
+  if (!response.ok) {
+    const errText = await response.text();
+    throw new AppError(`Failed to verify payment with Razorpay API: ${errText}`, 502, 'PAYMENT_GATEWAY_ERROR');
+  }
+
+  return (await response.json()) as RazorpayPaymentEntity;
 }
 
 export function verifyRazorpaySignature(
@@ -82,14 +137,17 @@ export function verifyRazorpaySignature(
   secretOverride?: string
 ): boolean {
   const secret = secretOverride ?? env.RAZORPAY_KEY_SECRET;
-  if (!secret || secret.includes('replace_with')) return false;
+  if (!secret || !razorpaySignature || secret.includes('replace_with')) return false;
 
   const expected = crypto
     .createHmac('sha256', secret)
     .update(`${razorpayOrderId}|${razorpayPaymentId}`)
     .digest('hex');
 
-  return crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(razorpaySignature));
+  const bufA = Buffer.from(expected);
+  const bufB = Buffer.from(razorpaySignature.trim());
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
 }
 
 export function verifyRazorpayWebhookSignature(
@@ -98,12 +156,11 @@ export function verifyRazorpayWebhookSignature(
   secretOverride?: string
 ): boolean {
   const secret = secretOverride ?? env.RAZORPAY_WEBHOOK_SECRET;
-  if (!secret || secret.includes('replace_with')) return false;
+  if (!secret || !webhookSignature || secret.includes('replace_with')) return false;
 
   const expected = crypto.createHmac('sha256', secret).update(rawBody).digest('hex');
-  try {
-    return crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(webhookSignature));
-  } catch {
-    return false;
-  }
+  const bufA = Buffer.from(expected);
+  const bufB = Buffer.from(webhookSignature.trim());
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
 }

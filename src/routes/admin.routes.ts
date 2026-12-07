@@ -45,6 +45,7 @@ import {
     PetCategory,
 } from '@prisma/client';
 import { buildCarrierTrackingUrl } from '../services/shippingProvider';
+import { calculateOrderShipmentWeight } from '../services/weightCalculator';
 
 const router = Router();
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024 } });
@@ -570,7 +571,12 @@ router.post(
                         return {
                             sku,
                             packSizeLabel: String(v.packSizeLabel || 'Standard').trim(),
+                            volumeMl: v.volumeMl ?? null,
                             weightGrams: v.weightGrams ?? null,
+                            shippingWeightGrams: v.shippingWeightGrams ?? null,
+                            packagingWeightGrams: typeof v.packagingWeightGrams === 'number' ? v.packagingWeightGrams : 0,
+                            weightStatus: v.weightStatus === 'VERIFIED' ? 'VERIFIED' : 'ESTIMATED',
+                            weightUpdatedAt: new Date(),
                             price: v.price,
                             salePrice: v.salePrice ?? null,
                             stockQuantity: v.stockQuantity ?? 0,
@@ -589,6 +595,51 @@ router.post(
         });
 
         res.status(201).json({ success: true, data: product });
+    }
+);
+
+const bulkWeightUpdateSchema = z.object({
+    variants: z.array(
+        z.object({
+            variantId: z.string().min(1),
+            volumeMl: z.number().int().positive().max(100000).nullable().optional(),
+            weightGrams: z.number().int().positive().max(100000).nullable().optional(),
+            packagingWeightGrams: z.number().int().min(0).max(50000).optional(),
+            shippingWeightGrams: z.number().int().positive().max(100000).nullable().optional(),
+            weightStatus: z.enum(['ESTIMATED', 'VERIFIED']).optional(),
+        })
+    ).min(1).max(100),
+});
+
+router.patch(
+    '/products/bulk-weights',
+    requireAdminRole('CATALOG_MANAGER'),
+    validate(bulkWeightUpdateSchema),
+    async (req: Request, res: Response) => {
+        const { variants } = req.body as z.infer<typeof bulkWeightUpdateSchema>;
+        const now = new Date();
+
+        const updated = await prisma.$transaction(
+            variants.map((v) =>
+                prisma.productVariant.update({
+                    where: { id: v.variantId },
+                    data: {
+                        ...(v.volumeMl !== undefined ? { volumeMl: v.volumeMl } : {}),
+                        ...(v.weightGrams !== undefined ? { weightGrams: v.weightGrams } : {}),
+                        ...(v.packagingWeightGrams !== undefined ? { packagingWeightGrams: v.packagingWeightGrams } : {}),
+                        ...(v.shippingWeightGrams !== undefined ? { shippingWeightGrams: v.shippingWeightGrams } : {}),
+                        ...(v.weightStatus !== undefined ? { weightStatus: v.weightStatus } : {}),
+                        weightUpdatedAt: now,
+                    },
+                })
+            )
+        );
+
+        await logAdminAction(req, 'BULK_UPDATE_WEIGHTS', 'ProductVariant', 'bulk', {
+            count: updated.length,
+        });
+
+        res.json({ success: true, data: { updatedCount: updated.length, variants: updated } });
     }
 );
 
@@ -616,7 +667,11 @@ router.patch(
                             data: {
                                 sku: v.sku,
                                 packSizeLabel: v.packSizeLabel,
+                                ...(v.volumeMl !== undefined ? { volumeMl: v.volumeMl } : {}),
                                 weightGrams: v.weightGrams ?? null,
+                                ...(v.shippingWeightGrams !== undefined ? { shippingWeightGrams: v.shippingWeightGrams } : {}),
+                                ...(v.packagingWeightGrams !== undefined ? { packagingWeightGrams: v.packagingWeightGrams } : {}),
+                                ...(v.weightStatus !== undefined ? { weightStatus: v.weightStatus, weightUpdatedAt: new Date() } : {}),
                                 price: v.price,
                                 salePrice: v.salePrice ?? null,
                                 stockQuantity: v.stockQuantity,
@@ -631,7 +686,12 @@ router.patch(
                                 productId: id,
                                 sku: v.sku,
                                 packSizeLabel: v.packSizeLabel,
+                                volumeMl: v.volumeMl ?? null,
                                 weightGrams: v.weightGrams ?? null,
+                                shippingWeightGrams: v.shippingWeightGrams ?? null,
+                                packagingWeightGrams: typeof v.packagingWeightGrams === 'number' ? v.packagingWeightGrams : 0,
+                                weightStatus: v.weightStatus === 'VERIFIED' ? 'VERIFIED' : 'ESTIMATED',
+                                weightUpdatedAt: new Date(),
                                 price: v.price,
                                 salePrice: v.salePrice ?? null,
                                 stockQuantity: v.stockQuantity ?? 0,
@@ -1302,9 +1362,15 @@ router.get(
         const hasNextPage = pageNum < totalPages;
         const hasPreviousPage = pageNum > 1;
 
+        const config = await getOrCreateDeliveryConfig();
+        const enrichedOrders = orders.map((o) => ({
+            ...o,
+            calculatedWeight: calculateOrderShipmentWeight(o.items, config.outerPackagingWeightGrams),
+        }));
+
         res.json({
             success: true,
-            data: orders,
+            data: enrichedOrders,
             items: orders,
             meta: {
                 page: pageNum,
@@ -2225,6 +2291,7 @@ const deliverySettingsSchema = z.object({
     sellerGstTin: z.string().trim().max(30).optional(),
     defaultServiceType: z.enum(['SURFACE', 'EXPRESS']).optional(),
     defaultWeightGrams: z.coerce.number().int().min(1).max(50000).optional(),
+    outerPackagingWeightGrams: z.coerce.number().int().min(0).max(10000).optional(),
     defaultLengthCm: z.coerce.number().int().min(1).max(300).optional(),
     defaultWidthCm: z.coerce.number().int().min(1).max(300).optional(),
     defaultHeightCm: z.coerce.number().int().min(1).max(300).optional(),
@@ -2233,7 +2300,6 @@ const deliverySettingsSchema = z.object({
 
 const bookEkartSchema = z.object({
     serviceType: z.enum(['SURFACE', 'EXPRESS']).optional(),
-    weightGrams: z.coerce.number().int().min(1).max(50000).optional(),
     lengthCm: z.coerce.number().int().min(1).max(300).optional(),
     widthCm: z.coerce.number().int().min(1).max(300).optional(),
     heightCm: z.coerce.number().int().min(1).max(300).optional(),
@@ -2417,7 +2483,7 @@ router.get('/delivery/shipments', requireAdminRole('ORDER_MANAGER'), async (req:
         ];
     }
 
-    const [items, total] = await Promise.all([
+    const [items, total, config] = await Promise.all([
         prisma.order.findMany({
             where,
             include: {
@@ -2434,11 +2500,17 @@ router.get('/delivery/shipments', requireAdminRole('ORDER_MANAGER'), async (req:
             take: limit,
         }),
         prisma.order.count({ where }),
+        getOrCreateDeliveryConfig(),
     ]);
+
+    const enrichedItems = items.map((o) => ({
+        ...o,
+        calculatedWeight: calculateOrderShipmentWeight(o.items, config.outerPackagingWeightGrams),
+    }));
 
     res.json({
         success: true,
-        data: items,
+        data: enrichedItems,
         meta: {
             total,
             page,

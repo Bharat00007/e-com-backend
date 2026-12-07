@@ -244,7 +244,11 @@ export const adminProductSchema = z.object({
             .string({ required_error: 'Pack size label is required' })
             .trim()
             .min(1, 'Pack size label is required'),
-          weightGrams: z.number().int().positive().nullable().optional(),
+          volumeMl: z.number().int().positive().max(100000).nullable().optional(),
+          weightGrams: z.number().int().positive().max(100000).nullable().optional(),
+          shippingWeightGrams: z.number().int().positive().max(100000).nullable().optional(),
+          packagingWeightGrams: z.number().int().min(0).max(50000).optional(),
+          weightStatus: z.enum(['ESTIMATED', 'VERIFIED']).optional(),
           price: z
             .number({ required_error: 'Price is required' })
             .int('Price must be an integer in whole rupees')
@@ -316,7 +320,11 @@ export const adminProductUpdateSchema = z.object({
             id: z.string().optional(),
             sku: z.string().trim().min(2, 'SKU must contain at least 2 characters').optional().or(z.literal('').transform(() => undefined)),
             packSizeLabel: z.string().trim().min(1, 'Pack size label is required'),
-            weightGrams: z.number().int().positive().nullable().optional(),
+            volumeMl: z.number().int().positive().max(100000).nullable().optional(),
+            weightGrams: z.number().int().positive().max(100000).nullable().optional(),
+            shippingWeightGrams: z.number().int().positive().max(100000).nullable().optional(),
+            packagingWeightGrams: z.number().int().min(0).max(50000).optional(),
+            weightStatus: z.enum(['ESTIMATED', 'VERIFIED']).optional(),
             price: z.number().int().positive('Price must be greater than zero'),
             salePrice: z.number().int().positive().nullable().optional(),
             stockQuantity: z.number().int().min(0, 'Stock quantity cannot be negative').default(0),

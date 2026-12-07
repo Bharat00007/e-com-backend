@@ -11,6 +11,7 @@ const validate_1 = require("../middleware/validate");
 const schemas_1 = require("../validators/schemas");
 const errors_1 = require("../utils/errors");
 const cartCalculator_1 = require("../services/cartCalculator");
+const weightCalculator_1 = require("../services/weightCalculator");
 const shippingProvider_1 = require("../services/shippingProvider");
 const paymentGateway_1 = require("../services/paymentGateway");
 const sessionService_1 = require("../services/sessionService");
@@ -208,6 +209,16 @@ router.post('/create-order', auth_1.requireCustomerAuth, (0, validate_1.validate
         subscriptionDiscountPercent: i.variant.product.subscriptionDiscountPercent,
     })), { coupon, shippingMethod });
     const orderNumber = `SNC-${Math.floor(10000 + Math.random() * 90000)}`;
+    const deliveryConfig = await prisma_1.prisma.deliveryConfig.findUnique({ where: { id: 'ekart' } });
+    const orderWeightCalc = (0, weightCalculator_1.calculateOrderShipmentWeight)(cart.items.map((item) => ({
+        productName: item.variant.product.name,
+        packSizeLabel: item.variant.packSizeLabel,
+        sku: item.variant.sku,
+        quantity: item.quantity,
+        netWeightGrams: item.variant.weightGrams,
+        shippingWeightGrams: item.variant.shippingWeightGrams,
+        packagingWeightGrams: item.variant.packagingWeightGrams,
+    })), deliveryConfig?.outerPackagingWeightGrams ?? 0);
     // Verify purchasability and stock availability before atomic batch transaction
     for (const item of cart.items) {
         if (item.variant.product.status !== 'ACTIVE' || !item.variant.product.isPurchasable) {
@@ -254,6 +265,7 @@ router.post('/create-order', auth_1.requireCustomerAuth, (0, validate_1.validate
                 shippingCharge: totals.shippingCharge,
                 taxAmount: totals.taxAmount,
                 totalAmount: totals.totalAmount,
+                totalWeightGrams: orderWeightCalc.finalShipmentWeightGrams,
                 items: {
                     create: cart.items.map((item) => {
                         const unitPrice = item.variant.salePrice ?? item.variant.price;
@@ -261,6 +273,7 @@ router.post('/create-order', auth_1.requireCustomerAuth, (0, validate_1.validate
                             ? Math.round((unitPrice * item.quantity * item.variant.product.subscriptionDiscountPercent) /
                                 100)
                             : 0;
+                        const weightSnapshot = (0, weightCalculator_1.buildOrderItemWeightSnapshot)(item.variant, item.quantity);
                         return {
                             variantId: item.variantId,
                             productName: item.variant.product.name,
@@ -272,6 +285,7 @@ router.post('/create-order', auth_1.requireCustomerAuth, (0, validate_1.validate
                             lineTotal: unitPrice * item.quantity - discountApplied,
                             isSubscription: item.isSubscription,
                             frequencyWeeks: item.frequencyWeeks,
+                            ...weightSnapshot,
                         };
                     }),
                 },

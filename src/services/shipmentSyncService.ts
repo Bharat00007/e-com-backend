@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import { Prisma, ShipmentStatus } from '@prisma/client';
 import { prisma } from '../config/prisma';
 import { env } from '../config/env';
+import { calculateOrderShipmentWeight } from './weightCalculator';
 import { BadRequestError, ConflictError, NotFoundError } from '../utils/errors';
 import {
   buildEkartTrackingUrl,
@@ -179,7 +180,17 @@ async function executeBookOrderWithEkart(options: BookEkartOptions) {
       .slice(0, 200) || 'Pet Care Products';
 
   const serviceType = options.serviceType || (config.defaultServiceType === 'EXPRESS' ? 'EXPRESS' : 'SURFACE');
-  const weight = Math.max(1, options.weightGrams ?? config.defaultWeightGrams);
+  // Backend is the single source of truth for shipment weight; ignore any client-supplied weight.
+  const weightCalc = calculateOrderShipmentWeight(order.items, config.outerPackagingWeightGrams);
+  if (!weightCalc.valid || !weightCalc.finalShipmentWeightGrams) {
+    const affected = weightCalc.missingWeightItems
+      .map((m) => `${m.productName}${m.packSizeLabel ? ` (${m.packSizeLabel})` : ''}`)
+      .join(', ');
+    throw new BadRequestError(
+      `Cannot book shipment: missing verified shipping weight for ${affected}. Set Individual Shipping Weight in Admin Products first.`
+    );
+  }
+  const weight = weightCalc.finalShipmentWeightGrams;
   const length = Math.max(1, options.lengthCm ?? config.defaultLengthCm);
   const width = Math.max(1, options.widthCm ?? config.defaultWidthCm);
   const height = Math.max(1, options.heightCm ?? config.defaultHeightCm);

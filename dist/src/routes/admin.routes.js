@@ -16,6 +16,7 @@ const ekartService_1 = require("../services/ekartService");
 const shipmentSyncService_1 = require("../services/shipmentSyncService");
 const errors_1 = require("../utils/errors");
 const shippingProvider_1 = require("../services/shippingProvider");
+const weightCalculator_1 = require("../services/weightCalculator");
 const router = (0, express_1.Router)();
 const upload = (0, multer_1.default)({ storage: multer_1.default.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024 } });
 // All routes in /admin require an authenticated admin
@@ -469,7 +470,12 @@ router.post('/products', (0, auth_1.requireAdminRole)('CATALOG_MANAGER'), (0, va
                     return {
                         sku,
                         packSizeLabel: String(v.packSizeLabel || 'Standard').trim(),
+                        volumeMl: v.volumeMl ?? null,
                         weightGrams: v.weightGrams ?? null,
+                        shippingWeightGrams: v.shippingWeightGrams ?? null,
+                        packagingWeightGrams: typeof v.packagingWeightGrams === 'number' ? v.packagingWeightGrams : 0,
+                        weightStatus: v.weightStatus === 'VERIFIED' ? 'VERIFIED' : 'ESTIMATED',
+                        weightUpdatedAt: new Date(),
                         price: v.price,
                         salePrice: v.salePrice ?? null,
                         stockQuantity: v.stockQuantity ?? 0,
@@ -486,6 +492,35 @@ router.post('/products', (0, auth_1.requireAdminRole)('CATALOG_MANAGER'), (0, va
         name: product.name,
     });
     res.status(201).json({ success: true, data: product });
+});
+const bulkWeightUpdateSchema = zod_1.z.object({
+    variants: zod_1.z.array(zod_1.z.object({
+        variantId: zod_1.z.string().min(1),
+        volumeMl: zod_1.z.number().int().positive().max(100000).nullable().optional(),
+        weightGrams: zod_1.z.number().int().positive().max(100000).nullable().optional(),
+        packagingWeightGrams: zod_1.z.number().int().min(0).max(50000).optional(),
+        shippingWeightGrams: zod_1.z.number().int().positive().max(100000).nullable().optional(),
+        weightStatus: zod_1.z.enum(['ESTIMATED', 'VERIFIED']).optional(),
+    })).min(1).max(100),
+});
+router.patch('/products/bulk-weights', (0, auth_1.requireAdminRole)('CATALOG_MANAGER'), (0, validate_1.validate)(bulkWeightUpdateSchema), async (req, res) => {
+    const { variants } = req.body;
+    const now = new Date();
+    const updated = await prisma_1.prisma.$transaction(variants.map((v) => prisma_1.prisma.productVariant.update({
+        where: { id: v.variantId },
+        data: {
+            ...(v.volumeMl !== undefined ? { volumeMl: v.volumeMl } : {}),
+            ...(v.weightGrams !== undefined ? { weightGrams: v.weightGrams } : {}),
+            ...(v.packagingWeightGrams !== undefined ? { packagingWeightGrams: v.packagingWeightGrams } : {}),
+            ...(v.shippingWeightGrams !== undefined ? { shippingWeightGrams: v.shippingWeightGrams } : {}),
+            ...(v.weightStatus !== undefined ? { weightStatus: v.weightStatus } : {}),
+            weightUpdatedAt: now,
+        },
+    })));
+    await logAdminAction(req, 'BULK_UPDATE_WEIGHTS', 'ProductVariant', 'bulk', {
+        count: updated.length,
+    });
+    res.json({ success: true, data: { updatedCount: updated.length, variants: updated } });
 });
 router.patch('/products/:id', (0, auth_1.requireAdminRole)('CATALOG_MANAGER'), (0, validate_1.validate)(schemas_1.adminProductUpdateSchema), async (req, res) => {
     const id = String(req.params.id);
@@ -506,7 +541,11 @@ router.patch('/products/:id', (0, auth_1.requireAdminRole)('CATALOG_MANAGER'), (
                         data: {
                             sku: v.sku,
                             packSizeLabel: v.packSizeLabel,
+                            ...(v.volumeMl !== undefined ? { volumeMl: v.volumeMl } : {}),
                             weightGrams: v.weightGrams ?? null,
+                            ...(v.shippingWeightGrams !== undefined ? { shippingWeightGrams: v.shippingWeightGrams } : {}),
+                            ...(v.packagingWeightGrams !== undefined ? { packagingWeightGrams: v.packagingWeightGrams } : {}),
+                            ...(v.weightStatus !== undefined ? { weightStatus: v.weightStatus, weightUpdatedAt: new Date() } : {}),
                             price: v.price,
                             salePrice: v.salePrice ?? null,
                             stockQuantity: v.stockQuantity,
@@ -522,7 +561,12 @@ router.patch('/products/:id', (0, auth_1.requireAdminRole)('CATALOG_MANAGER'), (
                             productId: id,
                             sku: v.sku,
                             packSizeLabel: v.packSizeLabel,
+                            volumeMl: v.volumeMl ?? null,
                             weightGrams: v.weightGrams ?? null,
+                            shippingWeightGrams: v.shippingWeightGrams ?? null,
+                            packagingWeightGrams: typeof v.packagingWeightGrams === 'number' ? v.packagingWeightGrams : 0,
+                            weightStatus: v.weightStatus === 'VERIFIED' ? 'VERIFIED' : 'ESTIMATED',
+                            weightUpdatedAt: new Date(),
                             price: v.price,
                             salePrice: v.salePrice ?? null,
                             stockQuantity: v.stockQuantity ?? 0,
@@ -1013,9 +1057,14 @@ router.get('/orders', (0, auth_1.requireAdminRole)('ORDER_MANAGER', 'SUPPORT_AGE
     const totalPages = Math.max(1, Math.ceil(total / limitNum));
     const hasNextPage = pageNum < totalPages;
     const hasPreviousPage = pageNum > 1;
+    const config = await (0, shipmentSyncService_1.getOrCreateDeliveryConfig)();
+    const enrichedOrders = orders.map((o) => ({
+        ...o,
+        calculatedWeight: (0, weightCalculator_1.calculateOrderShipmentWeight)(o.items, config.outerPackagingWeightGrams),
+    }));
     res.json({
         success: true,
-        data: orders,
+        data: enrichedOrders,
         items: orders,
         meta: {
             page: pageNum,
@@ -1762,6 +1811,7 @@ const deliverySettingsSchema = zod_1.z.object({
     sellerGstTin: zod_1.z.string().trim().max(30).optional(),
     defaultServiceType: zod_1.z.enum(['SURFACE', 'EXPRESS']).optional(),
     defaultWeightGrams: zod_1.z.coerce.number().int().min(1).max(50000).optional(),
+    outerPackagingWeightGrams: zod_1.z.coerce.number().int().min(0).max(10000).optional(),
     defaultLengthCm: zod_1.z.coerce.number().int().min(1).max(300).optional(),
     defaultWidthCm: zod_1.z.coerce.number().int().min(1).max(300).optional(),
     defaultHeightCm: zod_1.z.coerce.number().int().min(1).max(300).optional(),
@@ -1769,7 +1819,6 @@ const deliverySettingsSchema = zod_1.z.object({
 });
 const bookEkartSchema = zod_1.z.object({
     serviceType: zod_1.z.enum(['SURFACE', 'EXPRESS']).optional(),
-    weightGrams: zod_1.z.coerce.number().int().min(1).max(50000).optional(),
     lengthCm: zod_1.z.coerce.number().int().min(1).max(300).optional(),
     widthCm: zod_1.z.coerce.number().int().min(1).max(300).optional(),
     heightCm: zod_1.z.coerce.number().int().min(1).max(300).optional(),
@@ -1938,7 +1987,7 @@ router.get('/delivery/shipments', (0, auth_1.requireAdminRole)('ORDER_MANAGER'),
             },
         ];
     }
-    const [items, total] = await Promise.all([
+    const [items, total, config] = await Promise.all([
         prisma_1.prisma.order.findMany({
             where,
             include: {
@@ -1955,10 +2004,15 @@ router.get('/delivery/shipments', (0, auth_1.requireAdminRole)('ORDER_MANAGER'),
             take: limit,
         }),
         prisma_1.prisma.order.count({ where }),
+        (0, shipmentSyncService_1.getOrCreateDeliveryConfig)(),
     ]);
+    const enrichedItems = items.map((o) => ({
+        ...o,
+        calculatedWeight: (0, weightCalculator_1.calculateOrderShipmentWeight)(o.items, config.outerPackagingWeightGrams),
+    }));
     res.json({
         success: true,
-        data: items,
+        data: enrichedItems,
         meta: {
             total,
             page,

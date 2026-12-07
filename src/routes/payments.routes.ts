@@ -1,4 +1,5 @@
 import { Router, Request, Response } from 'express';
+import { Prisma } from '@prisma/client';
 import { prisma } from '../config/prisma';
 import { requireCustomerAuth } from '../middleware/auth';
 import { validate } from '../middleware/validate';
@@ -6,11 +7,13 @@ import { verifyPaymentSchema } from '../validators/schemas';
 import { BadRequestError, ForbiddenError, NotFoundError } from '../utils/errors';
 import {
   createRazorpayOrder,
+  fetchRazorpayPayment,
   getPaymentConfigurationStatus,
   isRazorpayConfigured,
   verifyRazorpaySignature,
   verifyRazorpayWebhookSignature,
 } from '../services/paymentGateway';
+import { env } from '../config/env';
 
 const router = Router();
 
@@ -22,7 +25,10 @@ router.post('/create-gateway-order', requireCustomerAuth, async (req: Request, r
   const { orderId } = req.body as { orderId?: string };
   if (!orderId) throw new BadRequestError('orderId is required');
 
-  const order = await prisma.order.findUnique({ where: { id: orderId } });
+  const order = await prisma.order.findUnique({
+    where: { id: orderId },
+    include: { payments: { orderBy: { createdAt: 'desc' } } },
+  });
   if (!order) throw new NotFoundError('Order not found');
   if (order.customerId !== req.customer!.id) {
     throw new ForbiddenError('Not authorized to pay for this order');
@@ -35,6 +41,25 @@ router.post('/create-gateway-order', requireCustomerAuth, async (req: Request, r
   }
   if (order.status === 'CANCELLED' || order.status === 'REFUNDED') {
     throw new BadRequestError('Cannot initiate payment for a cancelled or refunded order');
+  }
+
+  // Idempotent reuse of an existing PENDING Razorpay gateway order for retries
+  const existingPending = order.payments.find(
+    (p) => p.provider === 'razorpay' && p.status === 'PENDING' && p.gatewayOrderId && p.amount === order.totalAmount
+  );
+  if (existingPending && existingPending.gatewayOrderId && isRazorpayConfigured()) {
+    return res.json({
+      success: true,
+      data: {
+        provider: 'razorpay' as const,
+        gatewayOrderId: existingPending.gatewayOrderId,
+        amountPaise: Math.round(order.totalAmount * 100),
+        currency: 'INR' as const,
+        keyId: env.RAZORPAY_KEY_ID,
+        isConfigured: true,
+        mode: env.RAZORPAY_MODE,
+      },
+    });
   }
 
   const gatewayOrder = await createRazorpayOrder(order.orderNumber, order.totalAmount);
@@ -82,6 +107,18 @@ router.post('/verify', requireCustomerAuth, validate(verifyPaymentSchema), async
     throw new BadRequestError('Invalid payment signature');
   }
 
+  // Verify actual payment status & amount directly from Razorpay Orders/Payments API
+  const rzpPayment = await fetchRazorpayPayment(razorpayPaymentId);
+  if (rzpPayment.order_id !== razorpayOrderId) {
+    throw new BadRequestError('Razorpay payment does not belong to the expected order');
+  }
+  if (rzpPayment.amount !== Math.round(existingOrder.totalAmount * 100)) {
+    throw new BadRequestError('Captured payment amount does not match order total');
+  }
+  if (rzpPayment.status !== 'captured') {
+    throw new BadRequestError(`Payment is not captured yet (status: ${rzpPayment.status})`);
+  }
+
   const txResults = await prisma.$transaction([
     prisma.payment.updateMany({
       where: { orderId, gatewayOrderId: razorpayOrderId },
@@ -90,6 +127,7 @@ router.post('/verify', requireCustomerAuth, validate(verifyPaymentSchema), async
         signature: razorpaySignature,
         status: 'CAPTURED',
         paidAt: new Date(),
+        rawPayload: rzpPayment as unknown as Prisma.InputJsonValue,
       },
     }),
     prisma.order.update({
@@ -108,6 +146,44 @@ router.post('/verify', requireCustomerAuth, validate(verifyPaymentSchema), async
   res.json({ success: true, data: order });
 });
 
+router.post('/mark-failed', requireCustomerAuth, async (req: Request, res: Response) => {
+  const { orderId, razorpayOrderId, reason } = req.body as {
+    orderId?: string;
+    razorpayOrderId?: string;
+    reason?: string;
+  };
+  if (!orderId) throw new BadRequestError('orderId is required');
+
+  const order = await prisma.order.findUnique({ where: { id: orderId } });
+  if (!order) throw new NotFoundError('Order not found');
+  if (order.customerId !== req.customer!.id) {
+    throw new ForbiddenError('Not authorized');
+  }
+  if (order.paymentStatus === 'CAPTURED') {
+    return res.json({ success: true, data: order });
+  }
+
+  await prisma.$transaction([
+    prisma.payment.updateMany({
+      where: {
+        orderId,
+        ...(razorpayOrderId ? { gatewayOrderId: razorpayOrderId } : {}),
+        status: 'PENDING',
+      },
+      data: {
+        status: 'FAILED',
+        rawPayload: { failureReason: reason || 'Payment failed or cancelled by customer' } as Prisma.InputJsonValue,
+      },
+    }),
+    prisma.order.update({
+      where: { id: orderId },
+      data: { paymentStatus: 'FAILED' },
+    }),
+  ]);
+
+  res.json({ success: true });
+});
+
 router.post('/webhook', async (req: Request, res: Response) => {
   const signature = req.headers['x-razorpay-signature'] as string | undefined;
   if (!signature) throw new BadRequestError('Missing webhook signature');
@@ -117,19 +193,70 @@ router.post('/webhook', async (req: Request, res: Response) => {
     throw new BadRequestError('Invalid webhook signature');
   }
 
-  const event = req.body as { event?: string; payload?: { payment?: { entity?: { id: string; order_id: string } } } };
-  if (event.event === 'payment.captured' && event.payload?.payment?.entity) {
+  const event = req.body as {
+    event?: string;
+    payload?: {
+      payment?: {
+        entity?: {
+          id: string;
+          order_id: string;
+          amount?: number;
+          error_description?: string | null;
+          error_reason?: string | null;
+        };
+      };
+      order?: { entity?: { id: string; amount_paid?: number } };
+    };
+  };
+
+  if (
+    (event.event === 'payment.captured' || event.event === 'order.paid') &&
+    event.payload?.payment?.entity
+  ) {
     const entity = event.payload.payment.entity;
-    const payment = await prisma.payment.findUnique({ where: { gatewayOrderId: entity.order_id } });
+    const payment = await prisma.payment.findFirst({ where: { gatewayOrderId: entity.order_id } });
+    if (!payment) {
+      return res.json({ success: true, received: true, ignored: 'Unknown gateway order' });
+    }
+    if (payment.status === 'CAPTURED') {
+      return res.json({ success: true, received: true, duplicate: true });
+    }
+
+    await prisma.$transaction([
+      prisma.payment.update({
+        where: { id: payment.id },
+        data: {
+          status: 'CAPTURED',
+          transactionId: entity.id,
+          paidAt: new Date(),
+          rawPayload: entity as unknown as Prisma.InputJsonValue,
+        },
+      }),
+      prisma.order.update({
+        where: { id: payment.orderId },
+        data: { status: 'CONFIRMED', paymentStatus: 'CAPTURED' },
+      }),
+    ]);
+  } else if (event.event === 'payment.failed' && event.payload?.payment?.entity) {
+    const entity = event.payload.payment.entity;
+    const payment = await prisma.payment.findFirst({ where: { gatewayOrderId: entity.order_id } });
     if (payment && payment.status !== 'CAPTURED') {
+      const failureReason = entity.error_description || entity.error_reason || 'Payment failed';
       await prisma.$transaction([
         prisma.payment.update({
           where: { id: payment.id },
-          data: { status: 'CAPTURED', transactionId: entity.id, paidAt: new Date() },
+          data: {
+            status: 'FAILED',
+            transactionId: entity.id,
+            rawPayload: {
+              ...entity,
+              failureReason,
+            } as unknown as Prisma.InputJsonValue,
+          },
         }),
         prisma.order.update({
           where: { id: payment.orderId },
-          data: { status: 'CONFIRMED', paymentStatus: 'CAPTURED' },
+          data: { paymentStatus: 'FAILED' },
         }),
       ]);
     }
