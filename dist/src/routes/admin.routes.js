@@ -14,6 +14,7 @@ const storageProvider_1 = require("../services/storageProvider");
 const r2MediaService_1 = require("../services/r2MediaService");
 const ekartService_1 = require("../services/ekartService");
 const shipmentSyncService_1 = require("../services/shipmentSyncService");
+const refundService_1 = require("../services/refundService");
 const errors_1 = require("../utils/errors");
 const shippingProvider_1 = require("../services/shippingProvider");
 const weightCalculator_1 = require("../services/weightCalculator");
@@ -589,6 +590,45 @@ router.patch('/products/:id', (0, auth_1.requireAdminRole)('CATALOG_MANAGER'), (
     });
     res.json({ success: true, data: updated });
 });
+router.post('/orders/:id/cancel', (0, auth_1.requireAdminRole)('ORDER_MANAGER'), async (req, res) => {
+    const orderId = String(req.params.id);
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : undefined;
+    const initiateRefund = req.body?.initiateRefund !== false;
+    const result = await (0, refundService_1.cancelOrderAndInitiateRefund)({
+        orderId,
+        actorId: `Admin (${req.admin.fullName})`,
+        reason,
+        initiateRefund,
+    });
+    await logAdminAction(req, 'CANCEL_ORDER_AND_REFUND', 'Order', orderId, {
+        reason,
+        initiateRefund,
+        refundId: result.refund?.id || null,
+        razorpayRefundId: result.refund?.razorpayRefundId || null,
+    });
+    res.json({ success: true, data: result });
+});
+router.post('/orders/:id/refund', (0, auth_1.requireAdminRole)('ORDER_MANAGER'), async (req, res) => {
+    const orderId = String(req.params.id);
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : undefined;
+    const refund = await (0, refundService_1.initiateOrderRefund)({
+        orderId,
+        actorId: `Admin (${req.admin.fullName})`,
+        reason,
+    });
+    await logAdminAction(req, 'INITIATE_RAZORPAY_REFUND', 'Refund', refund.id, {
+        orderId,
+        razorpayRefundId: refund.razorpayRefundId,
+        amount: refund.amount,
+        status: refund.status,
+    });
+    res.json({ success: true, data: refund });
+});
+router.post('/orders/:id/refund/sync', (0, auth_1.requireAdminRole)('ORDER_MANAGER'), async (req, res) => {
+    const orderId = String(req.params.id);
+    const refund = await (0, refundService_1.syncRefundStatusForOrder)(orderId);
+    res.json({ success: true, data: refund });
+});
 router.post('/products/:id/publish', (0, auth_1.requireAdminRole)('CATALOG_MANAGER'), async (req, res) => {
     const id = String(req.params.id);
     const updated = await prisma_1.prisma.product.update({
@@ -598,6 +638,45 @@ router.post('/products/:id/publish', (0, auth_1.requireAdminRole)('CATALOG_MANAG
     });
     await logAdminAction(req, 'PUBLISH_PRODUCT', 'Product', updated.id);
     res.json({ success: true, data: updated });
+});
+router.post('/orders/:id/cancel', (0, auth_1.requireAdminRole)('ORDER_MANAGER'), async (req, res) => {
+    const orderId = String(req.params.id);
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : undefined;
+    const initiateRefund = req.body?.initiateRefund !== false;
+    const result = await (0, refundService_1.cancelOrderAndInitiateRefund)({
+        orderId,
+        actorId: `Admin (${req.admin.fullName})`,
+        reason,
+        initiateRefund,
+    });
+    await logAdminAction(req, 'CANCEL_ORDER_AND_REFUND', 'Order', orderId, {
+        reason,
+        initiateRefund,
+        refundId: result.refund?.id || null,
+        razorpayRefundId: result.refund?.razorpayRefundId || null,
+    });
+    res.json({ success: true, data: result });
+});
+router.post('/orders/:id/refund', (0, auth_1.requireAdminRole)('ORDER_MANAGER'), async (req, res) => {
+    const orderId = String(req.params.id);
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : undefined;
+    const refund = await (0, refundService_1.initiateOrderRefund)({
+        orderId,
+        actorId: `Admin (${req.admin.fullName})`,
+        reason,
+    });
+    await logAdminAction(req, 'INITIATE_RAZORPAY_REFUND', 'Refund', refund.id, {
+        orderId,
+        razorpayRefundId: refund.razorpayRefundId,
+        amount: refund.amount,
+        status: refund.status,
+    });
+    res.json({ success: true, data: refund });
+});
+router.post('/orders/:id/refund/sync', (0, auth_1.requireAdminRole)('ORDER_MANAGER'), async (req, res) => {
+    const orderId = String(req.params.id);
+    const refund = await (0, refundService_1.syncRefundStatusForOrder)(orderId);
+    res.json({ success: true, data: refund });
 });
 router.post('/products/:id/unpublish', (0, auth_1.requireAdminRole)('CATALOG_MANAGER'), async (req, res) => {
     const id = String(req.params.id);
@@ -609,6 +688,45 @@ router.post('/products/:id/unpublish', (0, auth_1.requireAdminRole)('CATALOG_MAN
     await logAdminAction(req, 'UNPUBLISH_PRODUCT', 'Product', updated.id);
     res.json({ success: true, data: updated });
 });
+router.post('/orders/:id/cancel', (0, auth_1.requireAdminRole)('ORDER_MANAGER'), async (req, res) => {
+    const orderId = String(req.params.id);
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : undefined;
+    const initiateRefund = req.body?.initiateRefund !== false;
+    const result = await (0, refundService_1.cancelOrderAndInitiateRefund)({
+        orderId,
+        actorId: `Admin (${req.admin.fullName})`,
+        reason,
+        initiateRefund,
+    });
+    await logAdminAction(req, 'CANCEL_ORDER_AND_REFUND', 'Order', orderId, {
+        reason,
+        initiateRefund,
+        refundId: result.refund?.id || null,
+        razorpayRefundId: result.refund?.razorpayRefundId || null,
+    });
+    res.json({ success: true, data: result });
+});
+router.post('/orders/:id/refund', (0, auth_1.requireAdminRole)('ORDER_MANAGER'), async (req, res) => {
+    const orderId = String(req.params.id);
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : undefined;
+    const refund = await (0, refundService_1.initiateOrderRefund)({
+        orderId,
+        actorId: `Admin (${req.admin.fullName})`,
+        reason,
+    });
+    await logAdminAction(req, 'INITIATE_RAZORPAY_REFUND', 'Refund', refund.id, {
+        orderId,
+        razorpayRefundId: refund.razorpayRefundId,
+        amount: refund.amount,
+        status: refund.status,
+    });
+    res.json({ success: true, data: refund });
+});
+router.post('/orders/:id/refund/sync', (0, auth_1.requireAdminRole)('ORDER_MANAGER'), async (req, res) => {
+    const orderId = String(req.params.id);
+    const refund = await (0, refundService_1.syncRefundStatusForOrder)(orderId);
+    res.json({ success: true, data: refund });
+});
 router.post('/products/:id/archive', (0, auth_1.requireAdminRole)('CATALOG_MANAGER'), async (req, res) => {
     const id = String(req.params.id);
     const updated = await prisma_1.prisma.product.update({
@@ -618,6 +736,45 @@ router.post('/products/:id/archive', (0, auth_1.requireAdminRole)('CATALOG_MANAG
     });
     await logAdminAction(req, 'ARCHIVE_PRODUCT', 'Product', updated.id);
     res.json({ success: true, data: updated });
+});
+router.post('/orders/:id/cancel', (0, auth_1.requireAdminRole)('ORDER_MANAGER'), async (req, res) => {
+    const orderId = String(req.params.id);
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : undefined;
+    const initiateRefund = req.body?.initiateRefund !== false;
+    const result = await (0, refundService_1.cancelOrderAndInitiateRefund)({
+        orderId,
+        actorId: `Admin (${req.admin.fullName})`,
+        reason,
+        initiateRefund,
+    });
+    await logAdminAction(req, 'CANCEL_ORDER_AND_REFUND', 'Order', orderId, {
+        reason,
+        initiateRefund,
+        refundId: result.refund?.id || null,
+        razorpayRefundId: result.refund?.razorpayRefundId || null,
+    });
+    res.json({ success: true, data: result });
+});
+router.post('/orders/:id/refund', (0, auth_1.requireAdminRole)('ORDER_MANAGER'), async (req, res) => {
+    const orderId = String(req.params.id);
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : undefined;
+    const refund = await (0, refundService_1.initiateOrderRefund)({
+        orderId,
+        actorId: `Admin (${req.admin.fullName})`,
+        reason,
+    });
+    await logAdminAction(req, 'INITIATE_RAZORPAY_REFUND', 'Refund', refund.id, {
+        orderId,
+        razorpayRefundId: refund.razorpayRefundId,
+        amount: refund.amount,
+        status: refund.status,
+    });
+    res.json({ success: true, data: refund });
+});
+router.post('/orders/:id/refund/sync', (0, auth_1.requireAdminRole)('ORDER_MANAGER'), async (req, res) => {
+    const orderId = String(req.params.id);
+    const refund = await (0, refundService_1.syncRefundStatusForOrder)(orderId);
+    res.json({ success: true, data: refund });
 });
 router.delete('/products/:id', (0, auth_1.requireAdminRole)('CATALOG_MANAGER'), async (req, res) => {
     const id = String(req.params.id);
@@ -782,6 +939,45 @@ router.put('/products/:id/images/:imageId', (0, auth_1.requireAdminRole)('CATALO
     await logAdminAction(req, 'UPDATE_PRODUCT_IMAGE', 'ProductImage', imageId, { productId: id });
     res.json({ success: true, data: updated });
 });
+router.post('/orders/:id/cancel', (0, auth_1.requireAdminRole)('ORDER_MANAGER'), async (req, res) => {
+    const orderId = String(req.params.id);
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : undefined;
+    const initiateRefund = req.body?.initiateRefund !== false;
+    const result = await (0, refundService_1.cancelOrderAndInitiateRefund)({
+        orderId,
+        actorId: `Admin (${req.admin.fullName})`,
+        reason,
+        initiateRefund,
+    });
+    await logAdminAction(req, 'CANCEL_ORDER_AND_REFUND', 'Order', orderId, {
+        reason,
+        initiateRefund,
+        refundId: result.refund?.id || null,
+        razorpayRefundId: result.refund?.razorpayRefundId || null,
+    });
+    res.json({ success: true, data: result });
+});
+router.post('/orders/:id/refund', (0, auth_1.requireAdminRole)('ORDER_MANAGER'), async (req, res) => {
+    const orderId = String(req.params.id);
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : undefined;
+    const refund = await (0, refundService_1.initiateOrderRefund)({
+        orderId,
+        actorId: `Admin (${req.admin.fullName})`,
+        reason,
+    });
+    await logAdminAction(req, 'INITIATE_RAZORPAY_REFUND', 'Refund', refund.id, {
+        orderId,
+        razorpayRefundId: refund.razorpayRefundId,
+        amount: refund.amount,
+        status: refund.status,
+    });
+    res.json({ success: true, data: refund });
+});
+router.post('/orders/:id/refund/sync', (0, auth_1.requireAdminRole)('ORDER_MANAGER'), async (req, res) => {
+    const orderId = String(req.params.id);
+    const refund = await (0, refundService_1.syncRefundStatusForOrder)(orderId);
+    res.json({ success: true, data: refund });
+});
 router.delete('/products/:id/images/:imageId', (0, auth_1.requireAdminRole)('CATALOG_MANAGER'), async (req, res) => {
     const id = String(req.params.id);
     const imageId = String(req.params.imageId);
@@ -931,6 +1127,45 @@ router.patch('/variants/:variantId/stock', (0, auth_1.requireAdminRole)('CATALOG
     });
     res.json({ success: true, data: updated });
 });
+router.post('/orders/:id/cancel', (0, auth_1.requireAdminRole)('ORDER_MANAGER'), async (req, res) => {
+    const orderId = String(req.params.id);
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : undefined;
+    const initiateRefund = req.body?.initiateRefund !== false;
+    const result = await (0, refundService_1.cancelOrderAndInitiateRefund)({
+        orderId,
+        actorId: `Admin (${req.admin.fullName})`,
+        reason,
+        initiateRefund,
+    });
+    await logAdminAction(req, 'CANCEL_ORDER_AND_REFUND', 'Order', orderId, {
+        reason,
+        initiateRefund,
+        refundId: result.refund?.id || null,
+        razorpayRefundId: result.refund?.razorpayRefundId || null,
+    });
+    res.json({ success: true, data: result });
+});
+router.post('/orders/:id/refund', (0, auth_1.requireAdminRole)('ORDER_MANAGER'), async (req, res) => {
+    const orderId = String(req.params.id);
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : undefined;
+    const refund = await (0, refundService_1.initiateOrderRefund)({
+        orderId,
+        actorId: `Admin (${req.admin.fullName})`,
+        reason,
+    });
+    await logAdminAction(req, 'INITIATE_RAZORPAY_REFUND', 'Refund', refund.id, {
+        orderId,
+        razorpayRefundId: refund.razorpayRefundId,
+        amount: refund.amount,
+        status: refund.status,
+    });
+    res.json({ success: true, data: refund });
+});
+router.post('/orders/:id/refund/sync', (0, auth_1.requireAdminRole)('ORDER_MANAGER'), async (req, res) => {
+    const orderId = String(req.params.id);
+    const refund = await (0, refundService_1.syncRefundStatusForOrder)(orderId);
+    res.json({ success: true, data: refund });
+});
 // ==========================================
 // CATEGORIES MANAGEMENT
 // ==========================================
@@ -954,6 +1189,45 @@ router.patch('/categories/:id', (0, auth_1.requireAdminRole)('CATALOG_MANAGER'),
     });
     await logAdminAction(req, 'UPDATE_CATEGORY', 'Category', updated.id);
     res.json({ success: true, data: updated });
+});
+router.post('/orders/:id/cancel', (0, auth_1.requireAdminRole)('ORDER_MANAGER'), async (req, res) => {
+    const orderId = String(req.params.id);
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : undefined;
+    const initiateRefund = req.body?.initiateRefund !== false;
+    const result = await (0, refundService_1.cancelOrderAndInitiateRefund)({
+        orderId,
+        actorId: `Admin (${req.admin.fullName})`,
+        reason,
+        initiateRefund,
+    });
+    await logAdminAction(req, 'CANCEL_ORDER_AND_REFUND', 'Order', orderId, {
+        reason,
+        initiateRefund,
+        refundId: result.refund?.id || null,
+        razorpayRefundId: result.refund?.razorpayRefundId || null,
+    });
+    res.json({ success: true, data: result });
+});
+router.post('/orders/:id/refund', (0, auth_1.requireAdminRole)('ORDER_MANAGER'), async (req, res) => {
+    const orderId = String(req.params.id);
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : undefined;
+    const refund = await (0, refundService_1.initiateOrderRefund)({
+        orderId,
+        actorId: `Admin (${req.admin.fullName})`,
+        reason,
+    });
+    await logAdminAction(req, 'INITIATE_RAZORPAY_REFUND', 'Refund', refund.id, {
+        orderId,
+        razorpayRefundId: refund.razorpayRefundId,
+        amount: refund.amount,
+        status: refund.status,
+    });
+    res.json({ success: true, data: refund });
+});
+router.post('/orders/:id/refund/sync', (0, auth_1.requireAdminRole)('ORDER_MANAGER'), async (req, res) => {
+    const orderId = String(req.params.id);
+    const refund = await (0, refundService_1.syncRefundStatusForOrder)(orderId);
+    res.json({ success: true, data: refund });
 });
 router.delete('/categories/:id', (0, auth_1.requireAdminRole)('CATALOG_MANAGER'), async (req, res) => {
     const id = String(req.params.id);
@@ -1045,6 +1319,7 @@ router.get('/orders', (0, auth_1.requireAdminRole)('ORDER_MANAGER', 'SUPPORT_AGE
                 items: true,
                 shipment: true,
                 payments: true,
+                refunds: { orderBy: { createdAt: 'desc' } },
                 history: { orderBy: { createdAt: 'desc' } },
                 customer: { select: { id: true, fullName: true, email: true, phone: true } },
             },
@@ -1219,6 +1494,45 @@ router.patch('/orders/:id/status', (0, auth_1.requireAdminRole)('ORDER_MANAGER')
         note,
     });
     res.json({ success: true, data: updated });
+});
+router.post('/orders/:id/cancel', (0, auth_1.requireAdminRole)('ORDER_MANAGER'), async (req, res) => {
+    const orderId = String(req.params.id);
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : undefined;
+    const initiateRefund = req.body?.initiateRefund !== false;
+    const result = await (0, refundService_1.cancelOrderAndInitiateRefund)({
+        orderId,
+        actorId: `Admin (${req.admin.fullName})`,
+        reason,
+        initiateRefund,
+    });
+    await logAdminAction(req, 'CANCEL_ORDER_AND_REFUND', 'Order', orderId, {
+        reason,
+        initiateRefund,
+        refundId: result.refund?.id || null,
+        razorpayRefundId: result.refund?.razorpayRefundId || null,
+    });
+    res.json({ success: true, data: result });
+});
+router.post('/orders/:id/refund', (0, auth_1.requireAdminRole)('ORDER_MANAGER'), async (req, res) => {
+    const orderId = String(req.params.id);
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : undefined;
+    const refund = await (0, refundService_1.initiateOrderRefund)({
+        orderId,
+        actorId: `Admin (${req.admin.fullName})`,
+        reason,
+    });
+    await logAdminAction(req, 'INITIATE_RAZORPAY_REFUND', 'Refund', refund.id, {
+        orderId,
+        razorpayRefundId: refund.razorpayRefundId,
+        amount: refund.amount,
+        status: refund.status,
+    });
+    res.json({ success: true, data: refund });
+});
+router.post('/orders/:id/refund/sync', (0, auth_1.requireAdminRole)('ORDER_MANAGER'), async (req, res) => {
+    const orderId = String(req.params.id);
+    const refund = await (0, refundService_1.syncRefundStatusForOrder)(orderId);
+    res.json({ success: true, data: refund });
 });
 // ==========================================
 // AUDITABLE COD PAYMENT COLLECTION (PHASE 8)
@@ -1553,6 +1867,45 @@ router.patch('/customers/:id/status', (0, auth_1.requireAdminRole)('SUPER_ADMIN'
     });
     res.json({ success: true, data: updated });
 });
+router.post('/orders/:id/cancel', (0, auth_1.requireAdminRole)('ORDER_MANAGER'), async (req, res) => {
+    const orderId = String(req.params.id);
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : undefined;
+    const initiateRefund = req.body?.initiateRefund !== false;
+    const result = await (0, refundService_1.cancelOrderAndInitiateRefund)({
+        orderId,
+        actorId: `Admin (${req.admin.fullName})`,
+        reason,
+        initiateRefund,
+    });
+    await logAdminAction(req, 'CANCEL_ORDER_AND_REFUND', 'Order', orderId, {
+        reason,
+        initiateRefund,
+        refundId: result.refund?.id || null,
+        razorpayRefundId: result.refund?.razorpayRefundId || null,
+    });
+    res.json({ success: true, data: result });
+});
+router.post('/orders/:id/refund', (0, auth_1.requireAdminRole)('ORDER_MANAGER'), async (req, res) => {
+    const orderId = String(req.params.id);
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : undefined;
+    const refund = await (0, refundService_1.initiateOrderRefund)({
+        orderId,
+        actorId: `Admin (${req.admin.fullName})`,
+        reason,
+    });
+    await logAdminAction(req, 'INITIATE_RAZORPAY_REFUND', 'Refund', refund.id, {
+        orderId,
+        razorpayRefundId: refund.razorpayRefundId,
+        amount: refund.amount,
+        status: refund.status,
+    });
+    res.json({ success: true, data: refund });
+});
+router.post('/orders/:id/refund/sync', (0, auth_1.requireAdminRole)('ORDER_MANAGER'), async (req, res) => {
+    const orderId = String(req.params.id);
+    const refund = await (0, refundService_1.syncRefundStatusForOrder)(orderId);
+    res.json({ success: true, data: refund });
+});
 // ==========================================
 // NOTIFICATIONS & ALERTS (PHASE 9)
 // ==========================================
@@ -1631,6 +1984,45 @@ router.patch('/coupons/:id', (0, auth_1.requireAdminRole)('CATALOG_MANAGER'), (0
     await logAdminAction(req, 'UPDATE_COUPON', 'Coupon', updated.id);
     res.json({ success: true, data: updated });
 });
+router.post('/orders/:id/cancel', (0, auth_1.requireAdminRole)('ORDER_MANAGER'), async (req, res) => {
+    const orderId = String(req.params.id);
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : undefined;
+    const initiateRefund = req.body?.initiateRefund !== false;
+    const result = await (0, refundService_1.cancelOrderAndInitiateRefund)({
+        orderId,
+        actorId: `Admin (${req.admin.fullName})`,
+        reason,
+        initiateRefund,
+    });
+    await logAdminAction(req, 'CANCEL_ORDER_AND_REFUND', 'Order', orderId, {
+        reason,
+        initiateRefund,
+        refundId: result.refund?.id || null,
+        razorpayRefundId: result.refund?.razorpayRefundId || null,
+    });
+    res.json({ success: true, data: result });
+});
+router.post('/orders/:id/refund', (0, auth_1.requireAdminRole)('ORDER_MANAGER'), async (req, res) => {
+    const orderId = String(req.params.id);
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : undefined;
+    const refund = await (0, refundService_1.initiateOrderRefund)({
+        orderId,
+        actorId: `Admin (${req.admin.fullName})`,
+        reason,
+    });
+    await logAdminAction(req, 'INITIATE_RAZORPAY_REFUND', 'Refund', refund.id, {
+        orderId,
+        razorpayRefundId: refund.razorpayRefundId,
+        amount: refund.amount,
+        status: refund.status,
+    });
+    res.json({ success: true, data: refund });
+});
+router.post('/orders/:id/refund/sync', (0, auth_1.requireAdminRole)('ORDER_MANAGER'), async (req, res) => {
+    const orderId = String(req.params.id);
+    const refund = await (0, refundService_1.syncRefundStatusForOrder)(orderId);
+    res.json({ success: true, data: refund });
+});
 router.delete('/coupons/:id', (0, auth_1.requireAdminRole)('CATALOG_MANAGER'), async (req, res) => {
     const id = String(req.params.id);
     const updated = await prisma_1.prisma.coupon.update({
@@ -1639,6 +2031,45 @@ router.delete('/coupons/:id', (0, auth_1.requireAdminRole)('CATALOG_MANAGER'), a
     });
     await logAdminAction(req, 'DEACTIVATE_COUPON', 'Coupon', id);
     res.json({ success: true, data: updated });
+});
+router.post('/orders/:id/cancel', (0, auth_1.requireAdminRole)('ORDER_MANAGER'), async (req, res) => {
+    const orderId = String(req.params.id);
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : undefined;
+    const initiateRefund = req.body?.initiateRefund !== false;
+    const result = await (0, refundService_1.cancelOrderAndInitiateRefund)({
+        orderId,
+        actorId: `Admin (${req.admin.fullName})`,
+        reason,
+        initiateRefund,
+    });
+    await logAdminAction(req, 'CANCEL_ORDER_AND_REFUND', 'Order', orderId, {
+        reason,
+        initiateRefund,
+        refundId: result.refund?.id || null,
+        razorpayRefundId: result.refund?.razorpayRefundId || null,
+    });
+    res.json({ success: true, data: result });
+});
+router.post('/orders/:id/refund', (0, auth_1.requireAdminRole)('ORDER_MANAGER'), async (req, res) => {
+    const orderId = String(req.params.id);
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : undefined;
+    const refund = await (0, refundService_1.initiateOrderRefund)({
+        orderId,
+        actorId: `Admin (${req.admin.fullName})`,
+        reason,
+    });
+    await logAdminAction(req, 'INITIATE_RAZORPAY_REFUND', 'Refund', refund.id, {
+        orderId,
+        razorpayRefundId: refund.razorpayRefundId,
+        amount: refund.amount,
+        status: refund.status,
+    });
+    res.json({ success: true, data: refund });
+});
+router.post('/orders/:id/refund/sync', (0, auth_1.requireAdminRole)('ORDER_MANAGER'), async (req, res) => {
+    const orderId = String(req.params.id);
+    const refund = await (0, refundService_1.syncRefundStatusForOrder)(orderId);
+    res.json({ success: true, data: refund });
 });
 // ==========================================
 // REPORTS & CSV EXPORTS (PHASE 11)
@@ -1789,6 +2220,45 @@ router.patch('/reviews/:id/moderate', (0, auth_1.requireAdminRole)('SUPPORT_AGEN
     const updated = await prisma_1.prisma.review.update({ where: { id }, data: { status } });
     await logAdminAction(req, 'MODERATE_REVIEW', 'Review', updated.id, { status });
     res.json({ success: true, data: updated });
+});
+router.post('/orders/:id/cancel', (0, auth_1.requireAdminRole)('ORDER_MANAGER'), async (req, res) => {
+    const orderId = String(req.params.id);
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : undefined;
+    const initiateRefund = req.body?.initiateRefund !== false;
+    const result = await (0, refundService_1.cancelOrderAndInitiateRefund)({
+        orderId,
+        actorId: `Admin (${req.admin.fullName})`,
+        reason,
+        initiateRefund,
+    });
+    await logAdminAction(req, 'CANCEL_ORDER_AND_REFUND', 'Order', orderId, {
+        reason,
+        initiateRefund,
+        refundId: result.refund?.id || null,
+        razorpayRefundId: result.refund?.razorpayRefundId || null,
+    });
+    res.json({ success: true, data: result });
+});
+router.post('/orders/:id/refund', (0, auth_1.requireAdminRole)('ORDER_MANAGER'), async (req, res) => {
+    const orderId = String(req.params.id);
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : undefined;
+    const refund = await (0, refundService_1.initiateOrderRefund)({
+        orderId,
+        actorId: `Admin (${req.admin.fullName})`,
+        reason,
+    });
+    await logAdminAction(req, 'INITIATE_RAZORPAY_REFUND', 'Refund', refund.id, {
+        orderId,
+        razorpayRefundId: refund.razorpayRefundId,
+        amount: refund.amount,
+        status: refund.status,
+    });
+    res.json({ success: true, data: refund });
+});
+router.post('/orders/:id/refund/sync', (0, auth_1.requireAdminRole)('ORDER_MANAGER'), async (req, res) => {
+    const orderId = String(req.params.id);
+    const refund = await (0, refundService_1.syncRefundStatusForOrder)(orderId);
+    res.json({ success: true, data: refund });
 });
 // Audit logs
 router.get('/audit-logs', (0, auth_1.requireAdminRole)('SUPER_ADMIN'), async (_req, res) => {

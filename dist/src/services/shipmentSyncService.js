@@ -561,6 +561,9 @@ async function applyTrackSnapshotToShipment(shipmentId, trackData, source) {
                 statusSource,
                 lastEventTime: incomingEventTime,
                 cancelledAt: cancelledAtValue,
+                cancellationDetails: mappedShipmentStatus === 'CANCELLED'
+                    ? trackData.track?.desc || trackData.track?.status || shipment.cancellationDetails
+                    : shipment.cancellationDetails,
                 ndrStatus: trackData.track?.ndrStatus || null,
                 ndrActions: (trackData.track?.ndrActions ?? client_1.Prisma.JsonNull),
                 deliveryAttempts: trackData.track?.attempts ?? shipment.deliveryAttempts,

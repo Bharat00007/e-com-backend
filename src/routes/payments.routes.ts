@@ -1,4 +1,6 @@
+import crypto from 'crypto';
 import { Router, Request, Response } from 'express';
+import { applyRazorpayRefundSnapshot } from '../services/refundService';
 import { Prisma } from '@prisma/client';
 import { prisma } from '../config/prisma';
 import { requireCustomerAuth } from '../middleware/auth';
@@ -205,9 +207,27 @@ router.post('/webhook', async (req: Request, res: Response) => {
           error_reason?: string | null;
         };
       };
+      refund?: {
+        entity?: {
+          id: string;
+          payment_id: string;
+          amount: number;
+          currency: string;
+          status: 'pending' | 'processed' | 'failed';
+        };
+      };
       order?: { entity?: { id: string; amount_paid?: number } };
     };
   };
+
+  const payloadHash = crypto.createHash('sha256').update(rawBody).digest('hex');
+  const externalEventId = (req.headers['x-razorpay-event-id'] as string | undefined) || undefined;
+  if (externalEventId) {
+    const existingLog = await prisma.webhookEventLog.findUnique({ where: { externalEventId } });
+    if (existingLog) {
+      return res.json({ success: true, received: true, duplicate: true });
+    }
+  }
 
   if (
     (event.event === 'payment.captured' || event.event === 'order.paid') &&
@@ -260,7 +280,39 @@ router.post('/webhook', async (req: Request, res: Response) => {
         }),
       ]);
     }
+  } else if (
+    (event.event === 'refund.created' ||
+      event.event === 'refund.processed' ||
+      event.event === 'refund.failed') &&
+    event.payload?.refund?.entity
+  ) {
+    const rEntity = event.payload.refund.entity;
+    const refund = await prisma.refund.findFirst({
+      where: {
+        OR: [{ razorpayRefundId: rEntity.id }, { razorpayPaymentId: rEntity.payment_id }],
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+    if (refund) {
+      await applyRazorpayRefundSnapshot(refund.id, rEntity, 'razorpay:webhook');
+    }
   }
+
+  await prisma.webhookEventLog
+    .create({
+      data: {
+        provider: 'razorpay',
+        eventType: event.event || 'unknown',
+        ...(externalEventId ? { externalEventId } : {}),
+        payloadHash,
+        status: 'PROCESSED',
+        referenceId:
+          event.payload?.refund?.entity?.id ||
+          event.payload?.payment?.entity?.id ||
+          null,
+      },
+    })
+    .catch(() => {});
 
   res.json({ success: true, received: true });
 });

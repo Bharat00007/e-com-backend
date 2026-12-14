@@ -34,7 +34,16 @@ function createApp() {
             callback(null, false);
         },
         credentials: true,
+        methods: ['GET', 'HEAD', 'PUT', 'PATCH', 'POST', 'DELETE', 'OPTIONS'],
+        allowedHeaders: [
+            'Content-Type',
+            'Authorization',
+            'x-csrf-token',
+            'x-request-id',
+            'x-refresh-token',
+        ],
         exposedHeaders: ['x-csrf-token', 'x-request-id'],
+        optionsSuccessStatus: 204,
     }));
     app.use((0, cookie_parser_1.default)());
     app.use(express_1.default.json({

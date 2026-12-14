@@ -4,6 +4,7 @@ import { requireCustomerAuth } from '../middleware/auth';
 import { BadRequestError, NotFoundError } from '../utils/errors';
 import { OrderStatus } from '@prisma/client';
 import { buildCarrierTrackingUrl } from '../services/shippingProvider';
+import { cancelOrderAndInitiateRefund } from '../services/refundService';
 
 const router = Router();
 router.use(requireCustomerAuth);
@@ -59,6 +60,7 @@ router.get('/', async (req: Request, res: Response) => {
       items: true,
       shipment: true,
       payments: true,
+      refunds: { orderBy: { createdAt: 'desc' } },
       history: { orderBy: { createdAt: 'desc' } },
     },
     orderBy: { createdAt: 'desc' },
@@ -85,6 +87,7 @@ router.get('/:idOrNumber', async (req: Request, res: Response) => {
         },
       },
       payments: true,
+      refunds: { orderBy: { createdAt: 'desc' } },
       history: { orderBy: { createdAt: 'asc' } },
     },
   });
@@ -115,6 +118,7 @@ router.get('/:idOrNumber/tracking', async (req: Request, res: Response) => {
         },
       },
       payments: true,
+      refunds: { orderBy: { createdAt: 'desc' } },
       history: { orderBy: { createdAt: 'asc' } },
     },
   });
@@ -254,31 +258,23 @@ router.post('/:id/cancel', async (req: Request, res: Response) => {
     throw new BadRequestError(`Order in status ${order.status} cannot be cancelled by customer`);
   }
 
-  const txResults = await prisma.$transaction([
-    ...order.items.map((item) =>
+  await prisma.$transaction(
+    order.items.map((item) =>
       prisma.productVariant.update({
         where: { id: item.variantId },
         data: { stockQuantity: { increment: item.quantity } },
       })
-    ),
-    prisma.order.update({
-      where: { id: order.id },
-      data: {
-        status: 'CANCELLED',
-        history: {
-          create: {
-            status: 'CANCELLED',
-            note: 'Order cancelled by customer via account portal',
-            updatedBy: 'Customer',
-          },
-        },
-      },
-      include: { items: true, history: true, shipment: true },
-    }),
-  ]);
+    )
+  );
 
-  const updated = txResults[txResults.length - 1];
-  res.json({ success: true, data: updated });
+  const result = await cancelOrderAndInitiateRefund({
+    orderId: order.id,
+    actorId: 'Customer',
+    reason: 'Order cancelled by customer via account portal',
+    initiateRefund: true,
+  });
+
+  res.json({ success: true, data: result.order, refund: result.refund });
 });
 
 export default router;

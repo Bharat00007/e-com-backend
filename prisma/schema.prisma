@@ -78,6 +78,13 @@ enum WeightStatus {
   VERIFIED
 }
 
+enum RefundStatus {
+  INITIATED
+  PROCESSING
+  COMPLETED
+  FAILED
+}
+
 enum ShipmentStatus {
   PENDING
   MANIFESTED
@@ -428,12 +435,17 @@ model Order {
   isArchived             Boolean       @default(false)
   archivedAt             DateTime?
   archiveReason          String?
+  cancellationRequestedAt DateTime?
+  cancelledAt            DateTime?
+  cancellationReason     String?
+  cancelledBy            String?
   createdAt              DateTime      @default(now())
   updatedAt              DateTime      @updatedAt
 
   customer  Customer?           @relation(fields: [customerId], references: [id], onDelete: SetNull)
   items     OrderItem[]
   payments  Payment[]
+  refunds   Refund[]
   shipment  Shipment?
   history   OrderStatusHistory[]
 
@@ -504,10 +516,55 @@ model Payment {
   createdAt       DateTime      @default(now())
   updatedAt       DateTime      @updatedAt
 
-  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  order   Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  refunds Refund[]
 
   @@index([orderId])
   @@index([gatewayOrderId])
+}
+
+model Refund {
+  id                String       @id @default(cuid())
+  orderId           String
+  paymentId         String
+  provider          String       @default("razorpay")
+  razorpayRefundId  String?      @unique
+  razorpayPaymentId String
+  amount            Int
+  amountPaise       Int
+  currency          String       @default("INR")
+  status            RefundStatus @default(INITIATED)
+  reason            String?
+  failureReason     String?
+  initiatedBy       String?
+  initiatedAt       DateTime     @default(now())
+  completedAt       DateTime?
+  lastSyncedAt      DateTime?
+  rawResponse       Json?
+  createdAt         DateTime     @default(now())
+  updatedAt         DateTime     @updatedAt
+
+  order   Order   @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  payment Payment @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+
+  @@index([orderId])
+  @@index([paymentId])
+  @@index([status])
+}
+
+model WebhookEventLog {
+  id              String   @id @default(cuid())
+  provider        String
+  eventType       String
+  externalEventId String?  @unique
+  payloadHash     String
+  status          String
+  referenceId     String?
+  errorMessage    String?
+  createdAt       DateTime @default(now())
+
+  @@index([provider, createdAt])
+  @@index([payloadHash])
 }
 
 model Shipment {
@@ -545,6 +602,7 @@ model Shipment {
   shippedAt           DateTime?
   deliveredAt         DateTime?
   cancelledAt         DateTime?
+  cancellationDetails String?
   statusSource        String?
   lastEventTime       DateTime?
   lastSyncedAt        DateTime?

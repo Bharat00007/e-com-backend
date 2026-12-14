@@ -8,6 +8,9 @@ exports.getEmailConfigurationStatus = getEmailConfigurationStatus;
 exports.createSmtpTransporter = createSmtpTransporter;
 exports.verifySmtpConnection = verifySmtpConnection;
 exports.sendOtpVerificationEmail = sendOtpVerificationEmail;
+exports.sendOrderCancellationEmail = sendOrderCancellationEmail;
+exports.sendRefundInitiatedEmail = sendRefundInitiatedEmail;
+exports.sendRefundCompletedEmail = sendRefundCompletedEmail;
 const nodemailer_1 = __importDefault(require("nodemailer"));
 const env_1 = require("../config/env");
 const errors_1 = require("../utils/errors");
@@ -171,4 +174,30 @@ async function sendOtpVerificationEmail({ toEmail, fullName, otp, expiresInMinut
         console.error(`SMTP email delivery failure for ${(0, otp_1.maskEmail)(toEmail)}:`, err instanceof Error ? err.message : 'Unknown SMTP error');
         throw new errors_1.AppError('Unable to send the verification email due to an email delivery error. Please try again shortly.', 502, 'EMAIL_DELIVERY_FAILED');
     }
+}
+async function sendTransactionalOrderEmail(toEmail, subject, text) {
+    if (!isSmtpConfigured())
+        return;
+    try {
+        const transporter = createSmtpTransporter();
+        const fromAddress = process.env.EMAIL_FROM || process.env.SMTP_FROM || `The Sniff Co. <${env_1.env.SMTP_USER}>`;
+        await transporter.sendMail({ from: fromAddress, to: toEmail, subject, text });
+    }
+    catch (err) {
+        console.warn('Non-fatal order email failure:', err instanceof Error ? err.message : 'Unknown error');
+    }
+}
+async function sendOrderCancellationEmail(opts) {
+    const msg = opts.isPrepaid
+        ? `Hi ${opts.customerName},\n\nYour order #${opts.orderNumber} has been cancelled successfully. Since your payment was made online, your refund has been initiated to your original payment method. It may take up to 7 working days for the amount to appear in your account, depending on your bank or payment provider.\n\n— The Sniff Co.`
+        : `Hi ${opts.customerName},\n\nYour order #${opts.orderNumber} has been cancelled successfully.\n\n— The Sniff Co.`;
+    await sendTransactionalOrderEmail(opts.toEmail, `Order #${opts.orderNumber} Cancelled — The Sniff Co.`, msg);
+}
+async function sendRefundInitiatedEmail(opts) {
+    const msg = `Hi ${opts.customerName},\n\nYour order #${opts.orderNumber} has been cancelled successfully. Since your payment was made online, your refund of ₹${opts.amountInr} (Ref: ${opts.refundReference}) has been initiated to your original payment method. It may take up to 7 working days for the amount to appear in your account, depending on your bank or payment provider.\n\n— The Sniff Co.`;
+    await sendTransactionalOrderEmail(opts.toEmail, `Refund Initiated for Order #${opts.orderNumber} — The Sniff Co.`, msg);
+}
+async function sendRefundCompletedEmail(opts) {
+    const msg = `Hi ${opts.customerName},\n\nYour refund of ₹${opts.amountInr} for cancelled order #${opts.orderNumber} (Ref: ${opts.refundReference}) has been processed by Razorpay. Please allow standard bank processing time if it does not reflect immediately.\n\n— The Sniff Co.`;
+    await sendTransactionalOrderEmail(opts.toEmail, `Refund Completed for Order #${opts.orderNumber} — The Sniff Co.`, msg);
 }

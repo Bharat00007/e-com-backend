@@ -1,6 +1,12 @@
 import { env } from '../config/env';
 
+const DEFAULT_DEPLOYED_ORIGINS = [
+  'https://e-com-admin-six-eosin.vercel.app',
+  'https://e-com-frontend-delta.vercel.app',
+];
+
 const configuredOrigins = [
+  ...DEFAULT_DEPLOYED_ORIGINS,
   ...env.FRONTEND_URL.split(','),
   ...env.ADMIN_URL.split(','),
   ...env.CORS_ALLOWED_ORIGINS.split(','),

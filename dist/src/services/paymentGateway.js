@@ -8,6 +8,8 @@ exports.isRazorpayConfigured = isRazorpayConfigured;
 exports.getPaymentConfigurationStatus = getPaymentConfigurationStatus;
 exports.createRazorpayOrder = createRazorpayOrder;
 exports.fetchRazorpayPayment = fetchRazorpayPayment;
+exports.createRazorpayRefund = createRazorpayRefund;
+exports.fetchRazorpayRefund = fetchRazorpayRefund;
 exports.verifyRazorpaySignature = verifyRazorpaySignature;
 exports.verifyRazorpayWebhookSignature = verifyRazorpayWebhookSignature;
 const crypto_1 = __importDefault(require("crypto"));
@@ -92,6 +94,41 @@ async function fetchRazorpayPayment(paymentId) {
     if (!response.ok) {
         const errText = await response.text();
         throw new errors_1.AppError(`Failed to verify payment with Razorpay API: ${errText}`, 502, 'PAYMENT_GATEWAY_ERROR');
+    }
+    return (await response.json());
+}
+async function createRazorpayRefund(razorpayPaymentId, amountPaise, options) {
+    if (!isRazorpayConfigured()) {
+        throw new errors_1.AppError('Razorpay credentials are not configured.', 503, 'PAYMENT_GATEWAY_NOT_CONFIGURED');
+    }
+    const response = await fetch(`https://api.razorpay.com/v1/payments/${encodeURIComponent(razorpayPaymentId)}/refund`, {
+        method: 'POST',
+        headers: {
+            Authorization: getRazorpayAuthHeader(),
+            'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+            amount: amountPaise,
+            ...(options?.notes ? { notes: options.notes } : {}),
+        }),
+    });
+    if (!response.ok) {
+        const errText = await response.text();
+        throw new errors_1.AppError(`Razorpay refund request failed: ${errText}`, 502, 'PAYMENT_GATEWAY_ERROR');
+    }
+    return (await response.json());
+}
+async function fetchRazorpayRefund(razorpayRefundId) {
+    if (!isRazorpayConfigured()) {
+        throw new errors_1.AppError('Razorpay credentials are not configured.', 503, 'PAYMENT_GATEWAY_NOT_CONFIGURED');
+    }
+    const response = await fetch(`https://api.razorpay.com/v1/refunds/${encodeURIComponent(razorpayRefundId)}`, {
+        method: 'GET',
+        headers: { Authorization: getRazorpayAuthHeader() },
+    });
+    if (!response.ok) {
+        const errText = await response.text();
+        throw new errors_1.AppError(`Failed to fetch refund status from Razorpay: ${errText}`, 502, 'PAYMENT_GATEWAY_ERROR');
     }
     return (await response.json());
 }

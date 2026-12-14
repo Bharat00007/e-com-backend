@@ -130,6 +130,69 @@ export async function fetchRazorpayPayment(paymentId: string): Promise<RazorpayP
   return (await response.json()) as RazorpayPaymentEntity;
 }
 
+export interface RazorpayRefundEntity {
+  id: string;
+  payment_id: string;
+  amount: number;
+  currency: string;
+  status: 'pending' | 'processed' | 'failed';
+  receipt?: string | null;
+  created_at?: number;
+}
+
+export async function createRazorpayRefund(
+  razorpayPaymentId: string,
+  amountPaise: number,
+  options?: { receipt?: string; notes?: Record<string, string> }
+): Promise<RazorpayRefundEntity> {
+  if (!isRazorpayConfigured()) {
+    throw new AppError('Razorpay credentials are not configured.', 503, 'PAYMENT_GATEWAY_NOT_CONFIGURED');
+  }
+
+  const response = await fetch(
+    `https://api.razorpay.com/v1/payments/${encodeURIComponent(razorpayPaymentId)}/refund`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: getRazorpayAuthHeader(),
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        amount: amountPaise,
+        ...(options?.notes ? { notes: options.notes } : {}),
+      }),
+    }
+  );
+
+  if (!response.ok) {
+    const errText = await response.text();
+    throw new AppError(`Razorpay refund request failed: ${errText}`, 502, 'PAYMENT_GATEWAY_ERROR');
+  }
+
+  return (await response.json()) as RazorpayRefundEntity;
+}
+
+export async function fetchRazorpayRefund(razorpayRefundId: string): Promise<RazorpayRefundEntity> {
+  if (!isRazorpayConfigured()) {
+    throw new AppError('Razorpay credentials are not configured.', 503, 'PAYMENT_GATEWAY_NOT_CONFIGURED');
+  }
+
+  const response = await fetch(
+    `https://api.razorpay.com/v1/refunds/${encodeURIComponent(razorpayRefundId)}`,
+    {
+      method: 'GET',
+      headers: { Authorization: getRazorpayAuthHeader() },
+    }
+  );
+
+  if (!response.ok) {
+    const errText = await response.text();
+    throw new AppError(`Failed to fetch refund status from Razorpay: ${errText}`, 502, 'PAYMENT_GATEWAY_ERROR');
+  }
+
+  return (await response.json()) as RazorpayRefundEntity;
+}
+
 export function verifyRazorpaySignature(
   razorpayOrderId: string,
   razorpayPaymentId: string,

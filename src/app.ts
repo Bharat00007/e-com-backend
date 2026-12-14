@@ -31,7 +31,16 @@ export function createApp() {
         callback(null, false);
       },
       credentials: true,
+      methods: ['GET', 'HEAD', 'PUT', 'PATCH', 'POST', 'DELETE', 'OPTIONS'],
+      allowedHeaders: [
+        'Content-Type',
+        'Authorization',
+        'x-csrf-token',
+        'x-request-id',
+        'x-refresh-token',
+      ],
       exposedHeaders: ['x-csrf-token', 'x-request-id'],
+      optionsSuccessStatus: 204,
     })
   );
   app.use(cookieParser());

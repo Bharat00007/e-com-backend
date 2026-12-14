@@ -2,7 +2,12 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.isOriginAllowed = isOriginAllowed;
 const env_1 = require("../config/env");
+const DEFAULT_DEPLOYED_ORIGINS = [
+    'https://e-com-admin-six-eosin.vercel.app',
+    'https://e-com-frontend-delta.vercel.app',
+];
 const configuredOrigins = [
+    ...DEFAULT_DEPLOYED_ORIGINS,
     ...env_1.env.FRONTEND_URL.split(','),
     ...env_1.env.ADMIN_URL.split(','),
     ...env_1.env.CORS_ALLOWED_ORIGINS.split(','),

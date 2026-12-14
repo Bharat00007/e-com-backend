@@ -5,6 +5,7 @@ const prisma_1 = require("../config/prisma");
 const auth_1 = require("../middleware/auth");
 const errors_1 = require("../utils/errors");
 const shippingProvider_1 = require("../services/shippingProvider");
+const refundService_1 = require("../services/refundService");
 const router = (0, express_1.Router)();
 router.use(auth_1.requireCustomerAuth);
 /**
@@ -53,6 +54,7 @@ router.get('/', async (req, res) => {
             items: true,
             shipment: true,
             payments: true,
+            refunds: { orderBy: { createdAt: 'desc' } },
             history: { orderBy: { createdAt: 'desc' } },
         },
         orderBy: { createdAt: 'desc' },
@@ -78,6 +80,7 @@ router.get('/:idOrNumber', async (req, res) => {
                 },
             },
             payments: true,
+            refunds: { orderBy: { createdAt: 'desc' } },
             history: { orderBy: { createdAt: 'asc' } },
         },
     });
@@ -105,6 +108,7 @@ router.get('/:idOrNumber/tracking', async (req, res) => {
                 },
             },
             payments: true,
+            refunds: { orderBy: { createdAt: 'desc' } },
             history: { orderBy: { createdAt: 'asc' } },
         },
     });
@@ -231,27 +235,16 @@ router.post('/:id/cancel', async (req, res) => {
     if (['SHIPPED', 'OUT_FOR_DELIVERY', 'DELIVERED', 'CANCELLED', 'REFUNDED'].includes(order.status)) {
         throw new errors_1.BadRequestError(`Order in status ${order.status} cannot be cancelled by customer`);
     }
-    const txResults = await prisma_1.prisma.$transaction([
-        ...order.items.map((item) => prisma_1.prisma.productVariant.update({
-            where: { id: item.variantId },
-            data: { stockQuantity: { increment: item.quantity } },
-        })),
-        prisma_1.prisma.order.update({
-            where: { id: order.id },
-            data: {
-                status: 'CANCELLED',
-                history: {
-                    create: {
-                        status: 'CANCELLED',
-                        note: 'Order cancelled by customer via account portal',
-                        updatedBy: 'Customer',
-                    },
-                },
-            },
-            include: { items: true, history: true, shipment: true },
-        }),
-    ]);
-    const updated = txResults[txResults.length - 1];
-    res.json({ success: true, data: updated });
+    await prisma_1.prisma.$transaction(order.items.map((item) => prisma_1.prisma.productVariant.update({
+        where: { id: item.variantId },
+        data: { stockQuantity: { increment: item.quantity } },
+    })));
+    const result = await (0, refundService_1.cancelOrderAndInitiateRefund)({
+        orderId: order.id,
+        actorId: 'Customer',
+        reason: 'Order cancelled by customer via account portal',
+        initiateRefund: true,
+    });
+    res.json({ success: true, data: result.order, refund: result.refund });
 });
 exports.default = router;

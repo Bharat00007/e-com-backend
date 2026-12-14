@@ -1,6 +1,11 @@
 "use strict";
+var __importDefault = (this && this.__importDefault) || function (mod) {
+    return (mod && mod.__esModule) ? mod : { "default": mod };
+};
 Object.defineProperty(exports, "__esModule", { value: true });
+const crypto_1 = __importDefault(require("crypto"));
 const express_1 = require("express");
+const refundService_1 = require("../services/refundService");
 const prisma_1 = require("../config/prisma");
 const auth_1 = require("../middleware/auth");
 const validate_1 = require("../middleware/validate");
@@ -166,6 +171,14 @@ router.post('/webhook', async (req, res) => {
         throw new errors_1.BadRequestError('Invalid webhook signature');
     }
     const event = req.body;
+    const payloadHash = crypto_1.default.createHash('sha256').update(rawBody).digest('hex');
+    const externalEventId = req.headers['x-razorpay-event-id'] || undefined;
+    if (externalEventId) {
+        const existingLog = await prisma_1.prisma.webhookEventLog.findUnique({ where: { externalEventId } });
+        if (existingLog) {
+            return res.json({ success: true, received: true, duplicate: true });
+        }
+    }
     if ((event.event === 'payment.captured' || event.event === 'order.paid') &&
         event.payload?.payment?.entity) {
         const entity = event.payload.payment.entity;
@@ -216,6 +229,35 @@ router.post('/webhook', async (req, res) => {
             ]);
         }
     }
+    else if ((event.event === 'refund.created' ||
+        event.event === 'refund.processed' ||
+        event.event === 'refund.failed') &&
+        event.payload?.refund?.entity) {
+        const rEntity = event.payload.refund.entity;
+        const refund = await prisma_1.prisma.refund.findFirst({
+            where: {
+                OR: [{ razorpayRefundId: rEntity.id }, { razorpayPaymentId: rEntity.payment_id }],
+            },
+            orderBy: { createdAt: 'desc' },
+        });
+        if (refund) {
+            await (0, refundService_1.applyRazorpayRefundSnapshot)(refund.id, rEntity, 'razorpay:webhook');
+        }
+    }
+    await prisma_1.prisma.webhookEventLog
+        .create({
+        data: {
+            provider: 'razorpay',
+            eventType: event.event || 'unknown',
+            ...(externalEventId ? { externalEventId } : {}),
+            payloadHash,
+            status: 'PROCESSED',
+            referenceId: event.payload?.refund?.entity?.id ||
+                event.payload?.payment?.entity?.id ||
+                null,
+        },
+    })
+        .catch(() => { });
     res.json({ success: true, received: true });
 });
 exports.default = router;
