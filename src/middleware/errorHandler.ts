@@ -103,7 +103,7 @@ export function errorHandler(
 
     if (err && typeof err === 'object' && 'code' in err) {
         const code = (err as { code?: string }).code;
-        if (code === 'P1001' || code === 'P2024') {
+        if (code === 'P1001' || code === 'P1002' || code === 'P1008' || code === 'P1017' || code === 'P2024') {
             res.status(503).json({
                 success: false,
                 error: {
@@ -133,6 +133,22 @@ export function errorHandler(
             });
             return;
         }
+    }
+
+    if (
+        err instanceof Error &&
+        (err.name.startsWith('PrismaClient') ||
+            /Error querying the database|FATAL:|ENOTFOUND|ECONNREFUSED|Can't reach database server/i.test(err.message))
+    ) {
+        console.error('Database error:', err.message);
+        res.status(503).json({
+            success: false,
+            error: {
+                code: 'DATABASE_UNAVAILABLE',
+                message: 'Database connection temporarily unavailable. Please try again.',
+            },
+        });
+        return;
     }
 
     console.error(
